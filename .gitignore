@@ -1,0 +1,16 @@
+# Build artifacts
+/target
+
+# 書籍PDFは著作物のため絶対にコミットしない(場所を問わず全PDFを除外)
+*.pdf
+*.PDF
+
+# SimpleDBが実行時に生成するデータベースディレクトリ(テスト用含む)
+/data/
+/testdb*/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

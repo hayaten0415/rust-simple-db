@@ -1,0 +1,8 @@
+[package]
+name = "rust-simple-db"
+version = "0.1.0"
+edition = "2024"
+description = "Educational RDBMS in Rust, following Sciore's \"Database Design and Implementation, 2nd Edition\""
+publish = false
+
+[dependencies]
