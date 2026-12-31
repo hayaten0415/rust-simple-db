@@ -5,6 +5,9 @@
 *.pdf
 *.PDF
 
+# 手元用のメモ
+/CLAUDE.local.md
+
 # 他の方が書いた文章。再配布しないよう手元にだけ置く(出典は CLAUDE.md)
 /docs/rust-mentor.md
 

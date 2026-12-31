@@ -3,7 +3,7 @@
 ## 現在地
 
 - Chapter 3(File manager)は実装・検証済み。
-- Chapter 4(Memory Management)に着手。ログマネージャ(4.3節)を先に、バッファマネージャ(4.5節)を後に進める。現在はログマネージャの Step 2(設計の壁打ち)。
+- Chapter 4(Memory Management)は未着手。ユーザーの指示で保留中。
 
 ## 実装済み
 
