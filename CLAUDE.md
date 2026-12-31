@@ -185,6 +185,8 @@ Rustの言語機能、コンパイルエラー、イディオム、コードの�
 
 @docs/rust-mentor.md
 
+このファイルは https://gist.github.com/koutyuke/e2a68888bd9db30fa25c05f1bd030112 の写しで、Git管理外である。手元に無ければ、このgistを `docs/rust-mentor.md` として保存する。
+
 適用範囲と優先順位:
 
 - 上記はRustという言語の説明にだけ適用する。

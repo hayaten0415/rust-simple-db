@@ -33,7 +33,6 @@ PDFは `.gitignore` で除外しており、リポジトリには含めない。
 ├── Cargo.toml
 ├── docs/
 │   ├── roadmap.md     # 章ごとの実装計画と進捗
-│   ├── rust-mentor.md # Rustの説明スタイル(CLAUDE.mdから読み込む)
 │   ├── architecture.md# 全体アーキテクチャと依存関係
 │   ├── decisions/     # 設計判断の記録
 │   └── reference/     # 書籍PDF(Git管理外)
