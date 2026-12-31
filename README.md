@@ -4,6 +4,12 @@ Edward Sciore著『Database Design and Implementation, Second Edition』のSimpl
 
 目的はRDBMSの完成ではなく、内部構造・設計原理・不変条件・障害時の挙動・トレードオフの理解である。
 
+## 出典と位置づけ
+
+設計は Edward Sciore, *Database Design and Implementation, Second Edition* (Springer, 2020) と、同書が題材にする SimpleDB に基づく。
+
+このリポジトリは、同書を読みながら学習目的で独自にRustで実装したものである。著者および出版社とは関係がなく、SimpleDBのJavaコードや同書の本文・図は含まない。
+
 ## 実行方法
 
 ```sh
