@@ -22,31 +22,17 @@ Edward Sciore著『Database Design and Implementation, Second Edition』に沿�
 
 ## 実装ロードマップ
 
-本書の以下の章に対応させて実装する。詳細と進捗は `docs/roadmap.md` を参照。
-
-1. Chapter 3 — Disk and File Management
-2. Chapter 4 — Memory Management
-3. Chapter 5 — Transaction Management
-4. Chapter 6 — Record Management
-5. Chapter 7 — Metadata Management
-6. Chapter 8 — Query Processing
-7. Chapter 9 — Parsing
-8. Chapter 10 — Planning
-9. Chapter 11 — JDBC Interfacesに相当するRustのクライアントインターフェース
-10. Chapter 12 — Indexing
-11. Chapter 13 — Materialization and Sorting
-12. Chapter 14 — Effective Buffer Utilization
-13. Chapter 15 — Query Optimization
-
-Chapter 1、2については既存知識を考慮して概要の確認にとどめる。
-
-Chapter 11のJava固有のJDBCやRMIについては、学習価値を評価したうえで簡略化してよい。
-
-Chapter 12以降は、基礎的なRDBMSが動作してから拡張する。
+章の順番と進捗は `docs/roadmap.md` を参照。Chapter 1、2は概要の確認にとどめる。Chapter 11のJava固有のJDBCやRMIは、学習価値を評価したうえで簡略化してよい。
 
 ## 学習と実装の進め方
 
 各コンポーネントを以下の手順で進めること。
+
+どのStepでも、次を守ること。
+
+- 1回に1つの振る舞いだけ進めて止まる(テスト2〜3件と、それを通す実装)。ユーザーが差分を読み、分からない点を聞き終えてから次へ進む。
+- 各Stepに並べた項目は、必要なものだけ扱う。全部を埋めようとしない。既知の内容は書かない。
+- 返答、コメント、Markdown、どれも短くする。説明は聞かれた分だけにする。
 
 ### Step 1:本書の内容を確認
 
@@ -167,13 +153,6 @@ Step 2で合意した不変条件と公開インターフェースを、先に�
 - 後の章で使う知見
 
 コンテキストが切り替わっても、これらのファイルから学習を再開できるようにする。
-
-## ドキュメント構成
-
-- `docs/roadmap.md` — 章ごとの実装計画と進捗
-- `docs/architecture.md` — 全体アーキテクチャとコンポーネント間の依存関係
-- `docs/decisions/` — 設計判断の記録(本書と異なる設計を採用した場合は必ず残す)
-- `docs/reference/` — 書籍PDFの置き場所(Git管理外)
 
 ## Rustの説明スタイル
 
