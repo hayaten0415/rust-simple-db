@@ -48,8 +48,26 @@ impl TableMgr {
         Ok(tm)
     }
 
+    /// 受け付けられない入力なら、カタログに何も書かずにエラーを返す。
     pub fn create_table(&self, tblname: &str, schema: &Schema, tx: &Transaction) -> io::Result<()> {
         let layout = Layout::new(schema.clone());
+        check_name(tblname)?;
+        for fldname in schema.fields() {
+            check_name(fldname)?;
+        }
+        if layout.slot_size() > tx.block_size() {
+            return Err(invalid(format!(
+                "a record of table {tblname} needs {} bytes, but a block has {}",
+                layout.slot_size(),
+                tx.block_size()
+            )));
+        }
+        if self.slot_size_of(tblname, tx)?.is_some() {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                format!("table {tblname} already exists"),
+            ));
+        }
 
         let mut tcat = TableScan::new(tx, TBLCAT, Arc::clone(&self.tcat_layout))?;
         tcat.insert()?;
@@ -109,13 +127,25 @@ impl TableMgr {
     }
 }
 
+fn check_name(name: &str) -> io::Result<()> {
+    if name.len() > MAX_NAME {
+        return Err(invalid(format!(
+            "the name {name} is longer than {MAX_NAME} bytes"
+        )));
+    }
+    Ok(())
+}
+
 fn to_stored(value: usize) -> io::Result<i32> {
-    i32::try_from(value)
-        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, format!("{value} does not fit")))
+    i32::try_from(value).map_err(|_| invalid(format!("{value} does not fit")))
 }
 
 fn from_stored(value: i32) -> io::Result<usize> {
     usize::try_from(value).map_err(|_| corrupt(format!("negative size {value}")))
+}
+
+fn invalid(detail: String) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, detail)
 }
 
 fn corrupt(detail: String) -> io::Error {
