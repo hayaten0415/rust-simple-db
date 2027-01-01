@@ -43,6 +43,17 @@ impl Transaction {
         Ok(())
     }
 
+    pub fn unpin(&mut self, blk: &BlockId) {
+        let Some(pinned) = self.pinned.get_mut(blk) else {
+            panic!("{blk} is not pinned by this transaction");
+        };
+        self.bm.unpin(&pinned.buf);
+        pinned.pins -= 1;
+        if pinned.pins == 0 {
+            self.pinned.remove(blk);
+        }
+    }
+
     pub fn get_int(&mut self, blk: &BlockId, offset: usize) -> io::Result<i32> {
         let buffer = self.buffer(blk).lock().unwrap();
         Ok(buffer.contents().get_int(offset))
@@ -81,6 +92,41 @@ impl Transaction {
             .append(&LogRecord::Commit { txnum: self.txnum }.to_bytes())?;
         self.lm.flush(lsn)?;
         self.unpin_all();
+        Ok(())
+    }
+
+    /// 戻った時点で、このトランザクションの変更はすべて元に戻り、その結果はディスク上にある。
+    pub fn rollback(mut self) -> io::Result<()> {
+        self.undo_own_updates()?;
+        self.bm.flush_all(self.txnum)?;
+        let lsn = self
+            .lm
+            .append(&LogRecord::Rollback { txnum: self.txnum }.to_bytes())?;
+        self.lm.flush(lsn)?;
+        self.unpin_all();
+        Ok(())
+    }
+
+    /// 同じ場所を何度も書き換えていても、新しい順に戻すので、最後に残るのは最初の値になる。
+    fn undo_own_updates(&mut self) -> io::Result<()> {
+        for bytes in self.lm.iterator()? {
+            let rec = LogRecord::from_bytes(&bytes?)?;
+            match rec {
+                LogRecord::Start { txnum } if txnum == self.txnum => break,
+                LogRecord::SetInt {
+                    txnum,
+                    blk,
+                    offset,
+                    old_val,
+                } if txnum == self.txnum => {
+                    self.pin(&blk)?;
+                    // 元に戻す操作をログに書くと、それをさらに元に戻すことになる。
+                    self.set_int(&blk, offset, old_val, false)?;
+                    self.unpin(&blk);
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 
