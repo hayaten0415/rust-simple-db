@@ -58,10 +58,18 @@ impl TestDb {
         )
     }
 
-    /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直し、リカバリする。
     fn crash_restart_and_recover(&mut self) {
+        self.crash_and_restart();
+        self.recover().unwrap();
+    }
+
+    /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直す。リカバリはまだしない。
+    fn crash_and_restart(&mut self) {
         (self.fm, self.lm, self.bm) = open(&self.path);
-        self.begin().unwrap().recover().unwrap();
+    }
+
+    fn recover(&self) -> io::Result<()> {
+        self.begin()?.recover()
     }
 
     fn values_on_disk(&self) -> (i32, i32) {
@@ -165,4 +173,47 @@ fn a_crash_at_any_point_never_leaves_an_uncommitted_change() {
         }
     }
     panic!("the scenario never finished");
+}
+
+/// リカバリが戻すべき変更(2つのブロックの未コミットの `NEW`)をディスクに残す。
+fn leave_uncommitted_changes_on_disk(db: &TestDb) {
+    let mut tx = db.begin().unwrap();
+    for blk in [blk_a(), blk_b()] {
+        tx.pin(&blk).unwrap();
+        tx.set_int(&blk, OFFSET, NEW + 100, true).unwrap();
+        tx.set_int(&blk, OFFSET, NEW, true).unwrap();
+        tx.unpin(&blk);
+    }
+    let mut other = db.begin().unwrap();
+    for n in 10..10 + POOL_SIZE as i32 {
+        other.pin(&BlockId::new("testfile", n)).unwrap();
+    }
+    other.commit().unwrap();
+    assert_eq!(db.values_on_disk(), (NEW, NEW));
+}
+
+#[test]
+fn recovery_interrupted_by_a_crash_at_any_point_can_be_run_again() {
+    let mut interrupted = false;
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_old_values();
+        leave_uncommitted_changes_on_disk(&db);
+        db.crash_and_restart();
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let first_recovery_finished = db.recover().is_ok();
+        db.crash_restart_and_recover();
+
+        assert_eq!(
+            db.values_on_disk(),
+            (OLD, OLD),
+            "a crash after {writes_before_crash} writes of recovery was not repaired by a second recovery"
+        );
+        if first_recovery_finished {
+            assert!(interrupted, "no crash point was inside the recovery");
+            return;
+        }
+        interrupted = true;
+    }
+    panic!("the recovery never finished");
 }
