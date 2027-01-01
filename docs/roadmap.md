@@ -9,7 +9,7 @@ Chapter 1、2は概要の確認にとどめる。「主な内容」は目次の�
 | # | 章 (書籍ページ) | 主な内容 | 状態 |
 |---|----|------|------|
 | 1 | Ch3 Disk and File Management (49–78) | BlockId / Page / FileMgr | 実装・検証済み(振り返りの確認待ち) |
-| 2 | Ch4 Memory Management (79–104) | Log manager、Buffer manager | Log manager 実装・検証済み |
+| 2 | Ch4 Memory Management (79–104) | Log manager、Buffer manager | 実装・検証済み(振り返りの確認待ち) |
 | 3 | Ch5 Transaction Management (105–158) | Recovery、Concurrency、Transaction | 未着手 |
 | 4 | Ch6 Record Management (159–188) | Record page、Table scan | 未着手 |
 | 5 | Ch7 Metadata Management (189–212) | Table / View / Stat / Index metadata | 未着手 |
