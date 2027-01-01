@@ -1,4 +1,5 @@
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ const SHORT_WAIT: Duration = Duration::from_millis(50);
 
 struct TestDb {
     _dir: TempDir,
+    path: PathBuf,
+    pool_size: usize,
     fm: Arc<FileMgr>,
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
@@ -24,17 +27,18 @@ struct TestDb {
 
 impl TestDb {
     fn new() -> Self {
+        Self::with_pool_size(POOL_SIZE)
+    }
+
+    /// バッファやロックが足りないときは、待たずにすぐ失敗する。
+    fn with_pool_size(pool_size: usize) -> Self {
         let dir = TempDir::new().unwrap();
-        let fm = Arc::new(FileMgr::new(dir.path().join("db"), BLOCK_SIZE).unwrap());
-        let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
-        let bm = Arc::new(BufferMgr::with_max_wait(
-            Arc::clone(&fm),
-            Arc::clone(&lm),
-            POOL_SIZE,
-            SHORT_WAIT,
-        ));
+        let path = dir.path().join("db");
+        let (fm, lm, bm) = open(&path, pool_size);
         Self {
             _dir: dir,
+            path,
+            pool_size,
             fm,
             lm,
             bm,
@@ -43,14 +47,47 @@ impl TestDb {
     }
 
     fn begin(&self) -> Transaction {
+        self.try_begin().unwrap()
+    }
+
+    fn try_begin(&self) -> io::Result<Transaction> {
         Transaction::new(
             Arc::clone(&self.fm),
             Arc::clone(&self.lm),
             Arc::clone(&self.bm),
             Arc::clone(&self.locks),
         )
-        .unwrap()
     }
+
+    /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直し、リカバリする。
+    fn crash_restart_and_recover(&mut self) {
+        (self.fm, self.lm, self.bm) = open(&self.path, self.pool_size);
+        self.locks = Arc::new(LockTable::with_max_wait(SHORT_WAIT));
+        self.begin().recover().unwrap();
+    }
+
+    /// カタログを作り、渡された表も作って、コミットする。
+    fn commit_tables(&self, tables: &[(&str, Schema)]) -> TableMgr {
+        let tx = self.begin();
+        let tm = TableMgr::new(&tx).unwrap();
+        for (tblname, schema) in tables {
+            tm.create_table(tblname, schema, &tx).unwrap();
+        }
+        tx.commit().unwrap();
+        tm
+    }
+}
+
+fn open(path: &PathBuf, pool_size: usize) -> (Arc<FileMgr>, Arc<LogMgr>, Arc<BufferMgr>) {
+    let fm = Arc::new(FileMgr::new(path, BLOCK_SIZE).unwrap());
+    let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
+    let bm = Arc::new(BufferMgr::with_max_wait(
+        Arc::clone(&fm),
+        Arc::clone(&lm),
+        pool_size,
+        SHORT_WAIT,
+    ));
+    (fm, lm, bm)
 }
 
 fn student() -> Schema {
@@ -282,4 +319,163 @@ fn a_record_larger_than_a_block_is_rejected_and_changes_nothing() {
 
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert_eq!(catalog_rows(&tm, &tx), before);
+}
+
+#[test]
+fn a_committed_table_keeps_its_layout_across_a_restart() {
+    let mut db = TestDb::new();
+    db.commit_tables(&[("student", student())]);
+
+    db.crash_restart_and_recover();
+
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    assert_same_layout(&layout, &Layout::new(student()));
+}
+
+#[test]
+fn a_table_whose_creation_was_rolled_back_does_not_exist() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[("dept", dept())]);
+    let tx = db.begin();
+    let before = catalog_rows(&tm, &tx);
+    tx.commit().unwrap();
+
+    let tx = db.begin();
+    tm.create_table("student", &student(), &tx).unwrap();
+    tx.rollback().unwrap();
+
+    let tx = db.begin();
+    assert!(tm.get_layout("student", &tx).unwrap().is_none());
+    assert_eq!(catalog_rows(&tm, &tx), before);
+    let layout = tm.get_layout("dept", &tx).unwrap().unwrap();
+    assert_same_layout(&layout, &Layout::new(dept()));
+}
+
+/// 表の作成をコミットする途中の、どの書き込みで落ちても、リカバリ後のカタログには
+/// その表が完全にあるか、まったく無いかのどちらかになる。
+#[test]
+fn a_crash_at_any_point_leaves_a_created_table_complete_or_absent() {
+    const MAX_WRITES: usize = 100;
+    let mut seen_absent = false;
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_pool_size(2);
+        let tm = db.commit_tables(&[("dept", dept())]);
+        let tx = db.begin();
+        let before = catalog_rows(&tm, &tx);
+        tx.commit().unwrap();
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let committed = create_and_commit(&db, &tm, "student", &student()).is_ok();
+        db.crash_restart_and_recover();
+
+        let tx = db.begin();
+        let tm = TableMgr::new(&tx).unwrap();
+        let layout = tm.get_layout("dept", &tx).unwrap().unwrap();
+        assert_same_layout(&layout, &Layout::new(dept()));
+        let found = tm.get_layout("student", &tx).unwrap();
+        if committed {
+            assert_same_layout(&found.unwrap(), &Layout::new(student()));
+            assert!(seen_absent, "no crash point was before the commit");
+            return;
+        }
+        assert!(
+            found.is_none(),
+            "crash after {writes_before_crash} writes left a table that was not committed"
+        );
+        assert_eq!(
+            catalog_rows(&tm, &tx),
+            before,
+            "crash after {writes_before_crash} writes left part of a table"
+        );
+        seen_absent = true;
+    }
+    panic!("the creation never succeeded");
+}
+
+fn create_and_commit(db: &TestDb, tm: &TableMgr, tblname: &str, schema: &Schema) -> io::Result<()> {
+    let tx = db.try_begin()?;
+    tm.create_table(tblname, schema, &tx)?;
+    tx.commit()
+}
+
+#[test]
+fn no_method_leaves_a_block_pinned() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let free = tx.available_buffs();
+
+    let tm = TableMgr::new(&tx).unwrap();
+    assert_eq!(tx.available_buffs(), free, "after new");
+    tm.create_table("student", &student(), &tx).unwrap();
+    assert_eq!(tx.available_buffs(), free, "after create_table");
+    tm.get_layout("student", &tx).unwrap().unwrap();
+    assert_eq!(tx.available_buffs(), free, "after get_layout");
+    assert!(tm.get_layout("dept", &tx).unwrap().is_none());
+    assert_eq!(
+        tx.available_buffs(),
+        free,
+        "after get_layout of a missing table"
+    );
+    tm.create_table("student", &dept(), &tx).unwrap_err();
+    assert_eq!(tx.available_buffs(), free, "after a rejected create_table");
+}
+
+/// バッファが1つしか無いと、fldcat のブロックを読み込むには、書きかけの tblcat の
+/// ブロックを先に書き出すことになる。その書き出しを失敗させる。
+#[test]
+fn a_create_table_that_failed_partway_leaves_no_block_pinned_and_can_be_rolled_back() {
+    let db = TestDb::with_pool_size(1);
+    let tm = db.commit_tables(&[("dept", dept())]);
+    let tx = db.begin();
+    let before = catalog_rows(&tm, &tx);
+    let free = tx.available_buffs();
+    db.fm.fail_after_writes(0);
+
+    tm.create_table("student", &student(), &tx).unwrap_err();
+
+    assert_eq!(tx.available_buffs(), free);
+    db.fm.fail_after_writes(usize::MAX);
+    tx.rollback().unwrap();
+    let tx = db.begin();
+    assert!(tm.get_layout("student", &tx).unwrap().is_none());
+    assert_eq!(catalog_rows(&tm, &tx), before);
+}
+
+/// 作成をまだコミットしていない表は、ほかのトランザクションから読めない。
+/// 読めると、後でロールバックされる表のレイアウトを使ってしまう。
+#[test]
+fn a_table_being_created_cannot_be_looked_up_by_another_transaction() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[]);
+    let creator = db.begin();
+    tm.create_table("student", &student(), &creator).unwrap();
+    let other = db.begin();
+
+    let err = tm.get_layout("student", &other).err().unwrap();
+
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+}
+
+/// 2つのトランザクションが、どちらも「その名前は空いている」と確かめた後では、
+/// 両方が作ることはできない。確かめるときの共有ロックが、相手の挿入を止める。
+#[test]
+fn two_transactions_that_both_saw_a_name_free_cannot_both_create_it() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[]);
+    let first = db.begin();
+    let second = db.begin();
+    assert!(tm.get_layout("student", &first).unwrap().is_none());
+    assert!(tm.get_layout("student", &second).unwrap().is_none());
+
+    let err = tm.create_table("student", &student(), &first).unwrap_err();
+
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    first.rollback().unwrap();
+    tm.create_table("student", &dept(), &second).unwrap();
+    second.commit().unwrap();
+    let tx = db.begin();
+    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    assert_same_layout(&layout, &Layout::new(dept()));
 }
