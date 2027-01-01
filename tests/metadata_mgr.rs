@@ -92,7 +92,7 @@ const CATALOG_TABLES: usize = 4;
 
 fn rows(mdm: &MetadataMgr, tblname: &str, tx: &Transaction) -> usize {
     let table = mdm.get_table_info(tblname, tx).unwrap().unwrap();
-    let mut scan = table.open(tx).unwrap();
+    let mut scan = table.open().unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;
@@ -121,7 +121,7 @@ fn every_kind_of_metadata_can_be_stored_and_read_back_through_the_one_manager() 
     );
     let indexes = mdm.get_index_info("student", &tx).unwrap();
     assert_eq!(indexes["sid"].index_name(), "sididx");
-    let si = mdm.get_stat_info("student", &table, &tx).unwrap();
+    let si = mdm.get_stat_info("student", &table).unwrap();
     assert_eq!(si.records_output(), 0);
 }
 

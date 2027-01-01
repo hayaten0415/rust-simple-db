@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
-use crate::metadata::table_mgr::check_name;
-use crate::metadata::{MAX_NAME, StatInfo, StatMgr, TableInfo, TableMgr};
+use crate::metadata::table_mgr::{IDXCAT_FILE, StoredTable, check_name};
+use crate::metadata::{MAX_NAME, StatInfo, StatMgr, TableMgr};
 use crate::record::{Layout, Schema};
 use crate::tx::Transaction;
 
@@ -61,7 +61,7 @@ impl IndexInfo {
 
 /// インデックスの名前と、それが張られた表とフィールドを、カタログの表 `idxcat` に保存する。
 pub struct IndexMgr {
-    icat: TableInfo,
+    icat: StoredTable,
     tbl_mgr: Arc<TableMgr>,
     stat_mgr: Arc<StatMgr>,
 }
@@ -73,16 +73,11 @@ impl IndexMgr {
         stat_mgr: Arc<StatMgr>,
         tx: &Transaction,
     ) -> io::Result<Self> {
-        if tbl_mgr.get_table_info(IDXCAT, tx)?.is_none() {
-            let mut schema = Schema::new();
-            schema.add_string_field("indexname", MAX_NAME);
-            schema.add_string_field("tablename", MAX_NAME);
-            schema.add_string_field("fieldname", MAX_NAME);
-            tbl_mgr.create_table(IDXCAT, &schema, tx)?;
-        }
-        let icat = tbl_mgr
-            .get_table_info(IDXCAT, tx)?
-            .expect("idxcat exists once it has been created");
+        let mut schema = Schema::new();
+        schema.add_string_field("indexname", MAX_NAME);
+        schema.add_string_field("tablename", MAX_NAME);
+        schema.add_string_field("fieldname", MAX_NAME);
+        let icat = tbl_mgr.catalog_table(IDXCAT, schema, IDXCAT_FILE, tx)?;
         Ok(Self {
             icat,
             tbl_mgr,
@@ -144,7 +139,7 @@ impl IndexMgr {
         let Some(table) = self.tbl_mgr.get_table_info(tblname, tx)? else {
             return Ok(result);
         };
-        let si = self.stat_mgr.get_stat_info(tblname, &table, tx)?;
+        let si = self.stat_mgr.get_stat_info(tblname, &table)?;
         for (idxname, _, fldname) in on_table {
             let info = IndexInfo::new(idxname, fldname.clone(), table.layout().schema(), si);
             result.insert(fldname, info);

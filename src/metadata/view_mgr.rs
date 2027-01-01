@@ -1,7 +1,7 @@
 use std::io::{self, ErrorKind};
 
-use crate::metadata::table_mgr::{check_name, invalid};
-use crate::metadata::{MAX_NAME, TableInfo, TableMgr};
+use crate::metadata::table_mgr::{StoredTable, VIEWCAT_FILE, check_name, invalid};
+use crate::metadata::{MAX_NAME, TableMgr};
 use crate::record::Schema;
 use crate::tx::Transaction;
 
@@ -12,21 +12,16 @@ const VIEWCAT: &str = "viewcat";
 
 /// ビューの定義を、カタログの表 `viewcat` に保存し、読み戻す。
 pub struct ViewMgr {
-    vcat: TableInfo,
+    vcat: StoredTable,
 }
 
 impl ViewMgr {
     /// `viewcat` がまだ無ければ作る。
     pub fn new(tbl_mgr: &TableMgr, tx: &Transaction) -> io::Result<Self> {
-        if tbl_mgr.get_table_info(VIEWCAT, tx)?.is_none() {
-            let mut schema = Schema::new();
-            schema.add_string_field("viewname", MAX_NAME);
-            schema.add_string_field("viewdef", MAX_VIEWDEF);
-            tbl_mgr.create_table(VIEWCAT, &schema, tx)?;
-        }
-        let vcat = tbl_mgr
-            .get_table_info(VIEWCAT, tx)?
-            .expect("viewcat exists once it has been created");
+        let mut schema = Schema::new();
+        schema.add_string_field("viewname", MAX_NAME);
+        schema.add_string_field("viewdef", MAX_VIEWDEF);
+        let vcat = tbl_mgr.catalog_table(VIEWCAT, schema, VIEWCAT_FILE, tx)?;
         Ok(Self { vcat })
     }
 

@@ -37,7 +37,11 @@ impl MetadataMgr {
         self.tbl_mgr.create_table(tblname, schema, tx)
     }
 
-    pub fn get_table_info(&self, tblname: &str, tx: &Transaction) -> io::Result<Option<TableInfo>> {
+    pub fn get_table_info<'a>(
+        &self,
+        tblname: &str,
+        tx: &'a Transaction,
+    ) -> io::Result<Option<TableInfo<'a>>> {
         self.tbl_mgr.get_table_info(tblname, tx)
     }
 
@@ -70,13 +74,8 @@ impl MetadataMgr {
         self.idx_mgr.get_index_info(tblname, tx)
     }
 
-    pub fn get_stat_info(
-        &self,
-        tblname: &str,
-        table: &TableInfo,
-        tx: &Transaction,
-    ) -> io::Result<StatInfo> {
-        self.stat_mgr.get_stat_info(tblname, table, tx)
+    pub fn get_stat_info(&self, tblname: &str, table: &TableInfo) -> io::Result<StatInfo> {
+        self.stat_mgr.get_stat_info(tblname, table)
     }
 }
 

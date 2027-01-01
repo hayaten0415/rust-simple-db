@@ -94,7 +94,7 @@ fn open_catalog(tx: &Transaction) -> (TableMgr, ViewMgr) {
 
 fn viewcat_rows(tm: &TableMgr, tx: &Transaction) -> usize {
     let table = tm.get_table_info("viewcat", tx).unwrap().unwrap();
-    let mut scan = table.open(tx).unwrap();
+    let mut scan = table.open().unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;
@@ -225,4 +225,43 @@ fn no_method_leaves_a_block_pinned() {
     assert_eq!(tx.available_buffs(), free, "after get_view_def");
     vm.create_view("bymajor", BY_YEAR, &tx).unwrap_err();
     assert_eq!(tx.available_buffs(), free, "after a rejected create_view");
+}
+
+/// viewcat のレコードは128バイトある。
+#[test]
+fn a_catalog_whose_records_do_not_fit_a_block_is_rejected_before_anything_is_written() {
+    let dir = TempDir::new().unwrap();
+    let fm = Arc::new(FileMgr::new(dir.path().join("db"), 100).unwrap());
+    let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
+    let bm = Arc::new(BufferMgr::new(Arc::clone(&fm), Arc::clone(&lm), POOL_SIZE));
+    let tx = Transaction::new(fm, lm, bm, Arc::new(LockTable::new())).unwrap();
+    let tm = TableMgr::new(&tx).unwrap();
+
+    let err = ViewMgr::new(&tm, &tx).err().unwrap();
+
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    assert!(tm.get_table_info("viewcat", &tx).unwrap().is_none());
+}
+
+/// ViewMgr は viewcat のファイルとレイアウトを、カタログを読まずに決める。カタログの記録と
+/// 食い違ったまま進むと、別の表のファイルを読み書きしたり、レコードの境界を取り違えたりする。
+#[test]
+fn a_catalog_that_records_viewcat_differently_from_this_version_is_rejected() {
+    for (field, value) in [("fileid", 7), ("slotsize", 127)] {
+        let db = TestDb::new();
+        let (tm, _) = db.commit_catalog();
+        let tx = db.begin();
+        let tblcat = tm.get_table_info("tblcat", &tx).unwrap().unwrap();
+        let mut tcat = tblcat.open().unwrap();
+        while tcat.next().unwrap() {
+            if tcat.get_string("tblname").unwrap() == "viewcat" {
+                tcat.set_int(field, value).unwrap();
+            }
+        }
+        drop(tcat);
+
+        let err = ViewMgr::new(&tm, &tx).err().unwrap();
+
+        assert_eq!(err.kind(), ErrorKind::InvalidData, "{field}");
+    }
 }

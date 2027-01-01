@@ -110,7 +110,7 @@ fn dept() -> Schema {
 fn catalog_rows(tm: &TableMgr, tx: &Transaction) -> (usize, usize) {
     let count = |tblname: &str| {
         let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
-        let mut scan = table.open(tx).unwrap();
+        let mut scan = table.open().unwrap();
         let mut rows = 0;
         while scan.next().unwrap() {
             rows += 1;
@@ -624,7 +624,7 @@ fn start(db: &TestDb) -> io::Result<()> {
 
 fn insert_ints(tx: &Transaction, tm: &TableMgr, tblname: &str, values: &[i32]) {
     let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
-    let mut scan = table.open(tx).unwrap();
+    let mut scan = table.open().unwrap();
     for value in values {
         scan.insert().unwrap();
         scan.set_int("did", *value).unwrap();
@@ -633,7 +633,7 @@ fn insert_ints(tx: &Transaction, tm: &TableMgr, tblname: &str, values: &[i32]) {
 
 fn ints(tx: &Transaction, tm: &TableMgr, tblname: &str) -> Vec<i32> {
     let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
-    let mut scan = table.open(tx).unwrap();
+    let mut scan = table.open().unwrap();
     let mut found = Vec::new();
     while scan.next().unwrap() {
         found.push(scan.get_int("did").unwrap());
@@ -695,7 +695,7 @@ fn every_table_gets_a_file_of_its_own_named_by_a_number() {
     // tblcat、fldcat、dept、Dept の順。
     assert_eq!(
         data_files(&db),
-        ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl", "tbl3.tbl"]
+        ["tbl0.tbl", "tbl1.tbl", "tbl4.tbl", "tbl5.tbl"]
     );
 }
 
@@ -713,10 +713,10 @@ fn a_file_number_used_by_a_rolled_back_table_is_never_given_to_another_table() {
     insert_ints(&tx, &tm, "second", &[4]);
 
     assert_eq!(ints(&tx, &tm, "second"), [4]);
-    // tbl2 は first が使った。
+    // tbl4 は first が使った。
     assert_eq!(
         data_files(&db),
-        ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl", "tbl3.tbl"]
+        ["tbl0.tbl", "tbl1.tbl", "tbl4.tbl", "tbl5.tbl"]
     );
 }
 
@@ -751,7 +751,7 @@ fn a_table_never_gets_the_file_of_the_catalog() {
     tm.create_table("a", &dept(), &tx).unwrap();
     insert_ints(&tx, &tm, "a", &[1]);
 
-    assert_eq!(data_files(&db), ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl"]);
+    assert_eq!(data_files(&db), ["tbl0.tbl", "tbl1.tbl", "tbl4.tbl"]);
 }
 
 /// 同時に作ろうとした2つのトランザクションが、同じファイルの番号を取ることは無い。
@@ -779,7 +779,7 @@ fn bytes_left_by_a_rolled_back_table_never_become_records_of_a_later_table() {
     first.add_string_field("s", 8);
     tm.create_table("first", &first, &tx).unwrap();
     let table = tm.get_table_info("first", &tx).unwrap().unwrap();
-    let mut scan = table.open(&tx).unwrap();
+    let mut scan = table.open().unwrap();
     scan.insert().unwrap();
     // 8バイトで、整数の 1 と 42 が並んだ形になる。
     scan.set_string("s", "\0\0\0\u{1}\0\0\0*").unwrap();
@@ -791,7 +791,7 @@ fn bytes_left_by_a_rolled_back_table_never_become_records_of_a_later_table() {
     second.add_int_field("n");
     tm.create_table("second", &second, &tx).unwrap();
     let table = tm.get_table_info("second", &tx).unwrap().unwrap();
-    let mut scan = table.open(&tx).unwrap();
+    let mut scan = table.open().unwrap();
 
     let mut found = Vec::new();
     while scan.next().unwrap() {

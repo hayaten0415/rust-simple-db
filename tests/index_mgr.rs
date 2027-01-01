@@ -118,7 +118,7 @@ fn dept() -> Schema {
 
 fn idxcat_rows(tm: &TableMgr, tx: &Transaction) -> usize {
     let table = tm.get_table_info("idxcat", tx).unwrap().unwrap();
-    let mut scan = table.open(tx).unwrap();
+    let mut scan = table.open().unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;
@@ -202,7 +202,7 @@ fn the_estimates_of_an_index_come_from_the_statistics_of_its_table() {
     let tx = db.begin();
     let Mgrs { tm, .. } = db.commit_tables();
     let table = tm.get_table_info("dept", &tx).unwrap().unwrap();
-    let mut scan = table.open(&tx).unwrap();
+    let mut scan = table.open().unwrap();
     for _ in 0..30 {
         scan.insert().unwrap();
     }

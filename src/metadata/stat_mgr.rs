@@ -55,23 +55,18 @@ impl StatMgr {
 
     // 表を数える間は、Mutexを持たない。数える処理は、ほかのトランザクションのロックを
     // 待つことがあり、その間、統計を使いたい全員を止めてしまうため。
-    pub fn get_stat_info(
-        &self,
-        tblname: &str,
-        table: &TableInfo,
-        tx: &Transaction,
-    ) -> io::Result<StatInfo> {
+    pub fn get_stat_info(&self, tblname: &str, table: &TableInfo) -> io::Result<StatInfo> {
         if self.count_call() {
             // 全部そろってから入れ替える。数えている間と、途中で失敗したときは、
             // 前の統計がそのまま使われる。
-            let table_stats = measure_all(&self.tbl_mgr, tx)?;
+            let table_stats = measure_all(&self.tbl_mgr, table.tx())?;
             self.lock().table_stats = table_stats;
         }
         let known = self.lock().table_stats.get(tblname).copied();
         if let Some(si) = known {
             return Ok(si);
         }
-        let si = measure(table, tx)?;
+        let si = measure(table)?;
         self.lock().table_stats.insert(tblname.to_string(), si);
         Ok(si)
     }
@@ -99,16 +94,16 @@ fn measure_all(tbl_mgr: &TableMgr, tx: &Transaction) -> io::Result<HashMap<Strin
     let mut table_stats = HashMap::new();
     for tblname in tbl_mgr.table_names(tx)? {
         if let Some(table) = tbl_mgr.get_table_info(&tblname, tx)? {
-            let si = measure(&table, tx)?;
+            let si = measure(&table)?;
             table_stats.insert(tblname, si);
         }
     }
     Ok(table_stats)
 }
 
-fn measure(table: &TableInfo, tx: &Transaction) -> io::Result<StatInfo> {
+fn measure(table: &TableInfo) -> io::Result<StatInfo> {
     let mut num_recs = 0;
-    let mut scan = table.open(tx)?;
+    let mut scan = table.open()?;
     while scan.next()? {
         num_recs += 1;
     }
