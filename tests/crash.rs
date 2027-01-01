@@ -1,0 +1,168 @@
+//! 書き込みの「間」でプロセスが止まる場合を、止める位置を全部試して確かめる。
+//! 1回の書き込みが途中で切れる場合は模していない。
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rust_simple_db::buffer::BufferMgr;
+use rust_simple_db::file::{BlockId, FileMgr, Page};
+use rust_simple_db::log::LogMgr;
+use rust_simple_db::tx::Transaction;
+use tempfile::TempDir;
+
+const BLOCK_SIZE: usize = 400;
+const LOG_FILE: &str = "simpledb.log";
+const POOL_SIZE: usize = 8;
+const OFFSET: usize = 80;
+const OLD: i32 = 1;
+const NEW: i32 = 2;
+/// どの筋書きも、これより少ない書き込みで終わる。終わらなければ、止める位置の数え方が壊れている。
+const MAX_WRITES: usize = 200;
+
+struct TestDb {
+    _dir: TempDir,
+    path: PathBuf,
+    fm: Arc<FileMgr>,
+    lm: Arc<LogMgr>,
+    bm: Arc<BufferMgr>,
+}
+
+impl TestDb {
+    /// 2つのブロックに `OLD` がコミットされた状態のデータベース。
+    fn with_old_values() -> Self {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("db");
+        let (fm, lm, bm) = open(&path);
+        let db = Self {
+            _dir: dir,
+            path,
+            fm,
+            lm,
+            bm,
+        };
+        let mut tx = db.begin().unwrap();
+        for blk in [blk_a(), blk_b()] {
+            tx.pin(&blk).unwrap();
+            tx.set_int(&blk, OFFSET, OLD, true).unwrap();
+        }
+        tx.commit().unwrap();
+        db
+    }
+
+    fn begin(&self) -> io::Result<Transaction> {
+        Transaction::new(
+            Arc::clone(&self.fm),
+            Arc::clone(&self.lm),
+            Arc::clone(&self.bm),
+        )
+    }
+
+    /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直し、リカバリする。
+    fn crash_restart_and_recover(&mut self) {
+        (self.fm, self.lm, self.bm) = open(&self.path);
+        self.begin().unwrap().recover().unwrap();
+    }
+
+    fn values_on_disk(&self) -> (i32, i32) {
+        let read = |blk: &BlockId| {
+            let mut p = Page::new(BLOCK_SIZE);
+            self.fm.read(blk, &mut p).unwrap();
+            p.get_int(OFFSET)
+        };
+        (read(&blk_a()), read(&blk_b()))
+    }
+}
+
+fn open(path: &PathBuf) -> (Arc<FileMgr>, Arc<LogMgr>, Arc<BufferMgr>) {
+    let fm = Arc::new(FileMgr::new(path, BLOCK_SIZE).unwrap());
+    let lm = Arc::new(LogMgr::new(Arc::clone(&fm), LOG_FILE).unwrap());
+    let bm = Arc::new(BufferMgr::new(Arc::clone(&fm), Arc::clone(&lm), POOL_SIZE));
+    (fm, lm, bm)
+}
+
+fn blk_a() -> BlockId {
+    BlockId::new("testfile", 1)
+}
+
+fn blk_b() -> BlockId {
+    BlockId::new("testfile", 2)
+}
+
+/// 2つのブロックを何度も書き換えてから `NEW` にしてコミットする。
+/// 書き換えの回数は、ログが複数のブロックにまたがるように決めている。
+fn update_both_blocks_and_commit(db: &TestDb) -> io::Result<()> {
+    let mut tx = db.begin()?;
+    tx.pin(&blk_a())?;
+    tx.pin(&blk_b())?;
+    for n in 100..130 {
+        tx.set_int(&blk_a(), OFFSET, n, true)?;
+        tx.set_int(&blk_b(), OFFSET, n, true)?;
+    }
+    tx.set_int(&blk_a(), OFFSET, NEW, true)?;
+    tx.set_int(&blk_b(), OFFSET, NEW, true)?;
+    tx.commit()
+}
+
+/// 1つのブロックを `NEW` にし、コミットしないまま、その値がディスクへ書き出される状況を作る。
+fn update_without_committing_and_get_evicted(db: &TestDb) -> io::Result<()> {
+    let mut tx = db.begin()?;
+    tx.pin(&blk_a())?;
+    tx.set_int(&blk_a(), OFFSET, NEW, true)?;
+    tx.unpin(&blk_a());
+    let mut other = db.begin()?;
+    for n in 10..10 + POOL_SIZE as i32 {
+        other.pin(&BlockId::new("testfile", n))?;
+    }
+    other.commit()
+}
+
+#[test]
+fn a_crash_at_any_point_of_a_commit_leaves_all_of_its_changes_or_none() {
+    let mut seen_none = false;
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_old_values();
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let committed = update_both_blocks_and_commit(&db).is_ok();
+        db.crash_restart_and_recover();
+
+        let on_disk = db.values_on_disk();
+        assert!(
+            on_disk == (OLD, OLD) || on_disk == (NEW, NEW),
+            "crash after {writes_before_crash} writes left {on_disk:?}"
+        );
+        if committed {
+            assert_eq!(
+                on_disk,
+                (NEW, NEW),
+                "commit returned, then a crash after {writes_before_crash} writes lost it"
+            );
+            assert!(seen_none, "no crash point was before the commit");
+            return;
+        }
+        seen_none |= on_disk == (OLD, OLD);
+    }
+    panic!("the commit never succeeded");
+}
+
+#[test]
+fn a_crash_at_any_point_never_leaves_an_uncommitted_change() {
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_old_values();
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let finished = update_without_committing_and_get_evicted(&db).is_ok();
+        db.crash_restart_and_recover();
+
+        assert_eq!(
+            db.values_on_disk().0,
+            OLD,
+            "crash after {writes_before_crash} writes left an uncommitted change"
+        );
+        if finished {
+            return;
+        }
+    }
+    panic!("the scenario never finished");
+}
