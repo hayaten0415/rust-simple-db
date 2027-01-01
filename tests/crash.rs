@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::{BlockId, FileMgr, Page};
 use rust_simple_db::log::LogMgr;
-use rust_simple_db::tx::Transaction;
+use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
 const BLOCK_SIZE: usize = 400;
@@ -26,6 +26,7 @@ struct TestDb {
     fm: Arc<FileMgr>,
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
+    locks: Arc<LockTable>,
 }
 
 impl TestDb {
@@ -40,6 +41,7 @@ impl TestDb {
             fm,
             lm,
             bm,
+            locks: Arc::new(LockTable::new()),
         };
         let mut tx = db.begin().unwrap();
         for blk in [blk_a(), blk_b()] {
@@ -55,6 +57,7 @@ impl TestDb {
             Arc::clone(&self.fm),
             Arc::clone(&self.lm),
             Arc::clone(&self.bm),
+            Arc::clone(&self.locks),
         )
     }
 
@@ -66,6 +69,7 @@ impl TestDb {
     /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直す。リカバリはまだしない。
     fn crash_and_restart(&mut self) {
         (self.fm, self.lm, self.bm) = open(&self.path);
+        self.locks = Arc::new(LockTable::new());
     }
 
     fn recover(&self) -> io::Result<()> {

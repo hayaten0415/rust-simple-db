@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::{BlockId, FileMgr, Page};
 use rust_simple_db::log::LogMgr;
-use rust_simple_db::tx::{LogRecord, Transaction};
+use rust_simple_db::tx::{LockTable, LogRecord, Transaction};
 use tempfile::TempDir;
 
 const BLOCK_SIZE: usize = 400;
@@ -17,6 +17,7 @@ struct TestDb {
     fm: Arc<FileMgr>,
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
+    locks: Arc<LockTable>,
 }
 
 impl TestDb {
@@ -32,6 +33,7 @@ impl TestDb {
             fm,
             lm,
             bm,
+            locks: Arc::new(LockTable::new()),
         }
     }
 
@@ -44,6 +46,7 @@ impl TestDb {
             Arc::clone(&self.lm),
             POOL_SIZE,
         ));
+        self.locks = Arc::new(LockTable::new());
     }
 
     fn recover(&self) {
@@ -64,6 +67,7 @@ impl TestDb {
             Arc::clone(&self.fm),
             Arc::clone(&self.lm),
             Arc::clone(&self.bm),
+            Arc::clone(&self.locks),
         )
         .unwrap()
     }
@@ -90,6 +94,11 @@ impl TestDb {
 
 fn blk() -> BlockId {
     BlockId::new("testfile", 1)
+}
+
+/// 同時に動く2つのトランザクションは、同じブロックを変更できない。
+fn other_blk() -> BlockId {
+    BlockId::new("testfile", 2)
 }
 
 #[test]
@@ -180,15 +189,15 @@ fn rollback_leaves_the_changes_of_other_transactions() {
     let mut tx1 = db.begin();
     let mut tx2 = db.begin();
     tx1.pin(&blk()).unwrap();
-    tx2.pin(&blk()).unwrap();
+    tx2.pin(&other_blk()).unwrap();
     tx1.set_int(&blk(), 80, 111, true).unwrap();
-    tx2.set_int(&blk(), 120, 222, true).unwrap();
+    tx2.set_int(&other_blk(), 80, 222, true).unwrap();
 
     tx1.rollback().unwrap();
     tx2.commit().unwrap();
 
-    assert_eq!(committed_value(&db, 80), 0);
-    assert_eq!(committed_value(&db, 120), 222);
+    assert_eq!(db.int_on_disk(&blk(), 80), 0);
+    assert_eq!(db.int_on_disk(&other_blk(), 80), 222);
 }
 
 #[test]
@@ -365,13 +374,16 @@ fn recovery_does_not_undo_a_rolled_back_transaction_again() {
 fn recovery_undoes_an_unfinished_transaction_that_started_before_a_committed_one() {
     let mut db = TestDb::new();
     leave_unfinished_change_on_disk(&db, 80, 2);
-    commit_value(&db, 120, 5);
+    let mut tx = db.begin();
+    tx.pin(&other_blk()).unwrap();
+    tx.set_int(&other_blk(), 80, 5, true).unwrap();
+    tx.commit().unwrap();
     db.crash_and_restart();
 
     db.recover();
 
     assert_eq!(db.int_on_disk(&blk(), 80), 0);
-    assert_eq!(db.int_on_disk(&blk(), 120), 5);
+    assert_eq!(db.int_on_disk(&other_blk(), 80), 5);
 }
 
 /// 前回のリカバリより古いレコードを読むと、そこで戻した更新をもう一度戻してしまう。

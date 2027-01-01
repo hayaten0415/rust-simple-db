@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::buffer::{Buffer, BufferMgr};
 use crate::file::{BlockId, FileMgr};
 use crate::log::LogMgr;
-use crate::tx::LogRecord;
+use crate::tx::{ConcurrencyMgr, LockTable, LogRecord};
 
 static NEXT_TX_NUM: AtomicI32 = AtomicI32::new(1);
 
@@ -14,6 +14,7 @@ pub struct Transaction {
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
     txnum: i32,
+    locks: ConcurrencyMgr,
     pinned: HashMap<BlockId, Pinned>,
 }
 
@@ -23,13 +24,19 @@ struct Pinned {
 }
 
 impl Transaction {
-    pub fn new(_fm: Arc<FileMgr>, lm: Arc<LogMgr>, bm: Arc<BufferMgr>) -> io::Result<Self> {
+    pub fn new(
+        _fm: Arc<FileMgr>,
+        lm: Arc<LogMgr>,
+        bm: Arc<BufferMgr>,
+        lock_table: Arc<LockTable>,
+    ) -> io::Result<Self> {
         let txnum = NEXT_TX_NUM.fetch_add(1, Ordering::Relaxed);
         lm.append(&LogRecord::Start { txnum }.to_bytes())?;
         Ok(Self {
             lm,
             bm,
             txnum,
+            locks: ConcurrencyMgr::new(lock_table),
             pinned: HashMap::new(),
         })
     }
@@ -55,6 +62,7 @@ impl Transaction {
     }
 
     pub fn get_int(&mut self, blk: &BlockId, offset: usize) -> io::Result<i32> {
+        self.locks.s_lock(blk)?;
         let buffer = self.buffer(blk).lock().unwrap();
         Ok(buffer.contents().get_int(offset))
     }
@@ -66,6 +74,7 @@ impl Transaction {
         val: i32,
         ok_to_log: bool,
     ) -> io::Result<()> {
+        self.locks.x_lock(blk)?;
         let mut buffer = self.buffer(blk).lock().unwrap();
         let mut lsn = -1;
         if ok_to_log {
@@ -91,6 +100,7 @@ impl Transaction {
             .lm
             .append(&LogRecord::Commit { txnum: self.txnum }.to_bytes())?;
         self.lm.flush(lsn)?;
+        self.locks.release();
         self.unpin_all();
         Ok(())
     }
@@ -103,6 +113,7 @@ impl Transaction {
             .lm
             .append(&LogRecord::Rollback { txnum: self.txnum }.to_bytes())?;
         self.lm.flush(lsn)?;
+        self.locks.release();
         self.unpin_all();
         Ok(())
     }
@@ -137,6 +148,7 @@ impl Transaction {
         self.bm.flush_all(self.txnum)?;
         let lsn = self.lm.append(&LogRecord::Checkpoint.to_bytes())?;
         self.lm.flush(lsn)?;
+        self.locks.release();
         self.unpin_all();
         Ok(())
     }
