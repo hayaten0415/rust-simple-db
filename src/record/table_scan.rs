@@ -5,13 +5,24 @@ use crate::file::BlockId;
 use crate::record::{Layout, RecordPage, Rid};
 use crate::tx::Transaction;
 
+/// 走査の前と後を区別する。同じ状態で表すと、終わった後の `next` が最後のブロックの
+/// 先頭から読み直す。
+#[derive(Clone, Copy)]
+enum Cursor {
+    /// 今のブロックの最初のスロットの手前。
+    BeforeFirst,
+    At(usize),
+    /// 最後のブロックの最後のレコードより後ろ。別の場所へ移るまで、ここにとどまる。
+    AfterLast,
+}
+
 /// 表のファイル全体を、レコードの並びとして見せる。使う側はブロックを意識しない。
 pub struct TableScan<'a> {
     tx: &'a Transaction,
     layout: Arc<Layout>,
     filename: String,
     page: Option<RecordPage<'a>>,
-    slot: Option<usize>,
+    cursor: Cursor,
 }
 
 impl<'a> TableScan<'a> {
@@ -33,7 +44,7 @@ impl<'a> TableScan<'a> {
             layout,
             filename: format!("{tblname}.tbl"),
             page: None,
-            slot: None,
+            cursor: Cursor::BeforeFirst,
         };
         if tx.size(&scan.filename)? == 0 {
             scan.move_to_new_block()?;
@@ -51,14 +62,21 @@ impl<'a> TableScan<'a> {
     /// 進むたびにディスクを読んで失敗しうるので、`Iterator` にはしていない。
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> io::Result<bool> {
+        let mut after = match self.cursor {
+            Cursor::BeforeFirst => None,
+            Cursor::At(slot) => Some(slot),
+            Cursor::AfterLast => return Ok(false),
+        };
         loop {
-            self.slot = self.page().next_after(self.slot)?;
-            if self.slot.is_some() {
+            if let Some(slot) = self.page().next_after(after)? {
+                self.cursor = Cursor::At(slot);
                 return Ok(true);
             }
             if self.at_last_block()? {
+                self.cursor = Cursor::AfterLast;
                 return Ok(false);
             }
+            after = None;
             self.move_to_block(self.page().block().number() + 1)?;
         }
     }
@@ -85,12 +103,18 @@ impl<'a> TableScan<'a> {
 
     /// 今の位置より後ろで最初の空きスロットにレコードを作り、そこへ移る。
     /// 最後のブロックまで空きが無ければ、ブロックを足す。
+    /// 走査を終えた位置からは、最後のブロック全体を探す。
     pub fn insert(&mut self) -> io::Result<()> {
+        let mut after = match self.cursor {
+            Cursor::At(slot) => Some(slot),
+            Cursor::BeforeFirst | Cursor::AfterLast => None,
+        };
         loop {
-            self.slot = self.page().insert_after(self.slot)?;
-            if self.slot.is_some() {
+            if let Some(slot) = self.page().insert_after(after)? {
+                self.cursor = Cursor::At(slot);
                 return Ok(());
             }
+            after = None;
             if self.at_last_block()? {
                 self.move_to_new_block()?;
             } else {
@@ -105,7 +129,7 @@ impl<'a> TableScan<'a> {
 
     pub fn move_to_rid(&mut self, rid: Rid) -> io::Result<()> {
         self.move_to_block(rid.block_number())?;
-        self.slot = Some(rid.slot());
+        self.cursor = Cursor::At(rid.slot());
         Ok(())
     }
 
@@ -117,7 +141,7 @@ impl<'a> TableScan<'a> {
     /// 走査1つがバッファを2つ要る瞬間ができる。
     fn move_to_block(&mut self, blknum: i32) -> io::Result<()> {
         self.page = None;
-        self.slot = None;
+        self.cursor = Cursor::BeforeFirst;
         let blk = BlockId::new(self.filename.as_str(), blknum);
         self.page = Some(RecordPage::new(self.tx, blk, Arc::clone(&self.layout))?);
         Ok(())
@@ -125,7 +149,7 @@ impl<'a> TableScan<'a> {
 
     fn move_to_new_block(&mut self) -> io::Result<()> {
         self.page = None;
-        self.slot = None;
+        self.cursor = Cursor::BeforeFirst;
         let blk = self.tx.append(&self.filename)?;
         let page = RecordPage::new(self.tx, blk, Arc::clone(&self.layout))?;
         page.format()?;
@@ -144,6 +168,9 @@ impl<'a> TableScan<'a> {
     }
 
     fn current_slot(&self) -> usize {
-        self.slot.expect("the scan has no current record")
+        match self.cursor {
+            Cursor::At(slot) => slot,
+            Cursor::BeforeFirst | Cursor::AfterLast => panic!("the scan has no current record"),
+        }
     }
 }

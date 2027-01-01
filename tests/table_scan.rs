@@ -219,6 +219,67 @@ fn a_scan_of_a_table_whose_blocks_are_all_empty_finds_nothing() {
     assert!(!scan.next().unwrap());
 }
 
+/// 走査の前と後を同じ状態で表すと、終わった後の `next` が最後のブロックの先頭へ戻る。
+#[test]
+fn a_finished_scan_stays_finished() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+    scan.before_first().unwrap();
+    assert_eq!(remaining(&mut scan).len(), 50);
+
+    assert!(!scan.next().unwrap());
+    assert!(!scan.next().unwrap());
+}
+
+#[test]
+fn a_finished_scan_can_be_restarted() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+    scan.before_first().unwrap();
+    remaining(&mut scan);
+
+    scan.before_first().unwrap();
+
+    assert_eq!(remaining(&mut scan), recs(0..50));
+}
+
+#[test]
+#[should_panic(expected = "no current record")]
+fn reading_after_the_last_record_panics() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..3).unwrap();
+    scan.before_first().unwrap();
+    remaining(&mut scan);
+
+    let _ = scan.get_int("A");
+}
+
+/// 走査を終えた位置からの挿入は、最後のブロックの空きを使う。空きがあるのにブロックを足さない。
+#[test]
+fn inserting_after_a_finished_scan_uses_free_slots_in_the_last_block() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+    delete_where(&mut scan, |a| a == 40);
+    assert!(!scan.next().unwrap());
+
+    insert_all(&mut scan, [100]).unwrap();
+
+    assert_eq!(scan.get_int("A").unwrap(), 100);
+    assert_eq!(tx.size(FILE).unwrap(), 3);
+    scan.before_first().unwrap();
+    let mut expected: Vec<i32> = (0..50).collect();
+    expected[40] = 100;
+    assert_eq!(remaining(&mut scan), recs(expected));
+}
+
 #[test]
 fn inserting_from_the_start_reuses_the_slots_of_deleted_records() {
     let db = TestDb::new();
