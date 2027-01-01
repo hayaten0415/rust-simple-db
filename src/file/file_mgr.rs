@@ -21,6 +21,8 @@ pub struct FileMgr {
     blocksize: usize,
     is_new: bool,
     open_files: Mutex<HashMap<String, File>>,
+    /// あと何回の書き込みを成功させるか。`None` なら制限しない。
+    writes_left: Mutex<Option<usize>>,
 }
 
 impl FileMgr {
@@ -43,6 +45,7 @@ impl FileMgr {
             blocksize,
             is_new,
             open_files: Mutex::new(HashMap::new()),
+            writes_left: Mutex::new(None),
         })
     }
 
@@ -70,10 +73,19 @@ impl FileMgr {
     }
 
     /// ファイルの末尾より先のブロックに書くと、ファイルはそこまで伸びる。
+    /// クラッシュの検証用。あと `successful_writes` 回の書き込み(`write` と `append`)を成功させ、
+    /// それ以降はすべて失敗させる。失敗した書き込みはディスクを変更しない。
+    ///
+    /// 書き込みの「間」で止まった状態を作る。1回の書き込みが途中で切れる場合は模さない。
+    pub fn fail_after_writes(&self, successful_writes: usize) {
+        *self.lock_writes_left() = Some(successful_writes);
+    }
+
     pub fn write(&self, blk: &BlockId, p: &Page) -> io::Result<()> {
         self.check_page_size(p);
         let offset = self.offset_of(blk)?;
         let mut files = self.lock_files();
+        self.use_one_write()?;
         let f = self.get_file(&mut files, blk.file_name())?;
         f.seek(SeekFrom::Start(offset))?;
         f.write_all(p.contents())?;
@@ -82,6 +94,7 @@ impl FileMgr {
 
     pub fn append(&self, filename: &str) -> io::Result<BlockId> {
         let mut files = self.lock_files();
+        self.use_one_write()?;
         let f = self.get_file(&mut files, filename)?;
         let newblknum = self.blocks_in(f)?;
         let blk = BlockId::new(filename, newblknum);
@@ -104,6 +117,23 @@ impl FileMgr {
 
     pub fn block_size(&self) -> usize {
         self.blocksize
+    }
+
+    fn use_one_write(&self) -> io::Result<()> {
+        match &mut *self.lock_writes_left() {
+            None => Ok(()),
+            Some(0) => Err(io::Error::other("injected write failure")),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn lock_writes_left(&self) -> MutexGuard<'_, Option<usize>> {
+        self.writes_left
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock_files(&self) -> MutexGuard<'_, HashMap<String, File>> {

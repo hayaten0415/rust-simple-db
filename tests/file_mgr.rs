@@ -381,3 +381,66 @@ fn concurrent_writers_to_different_blocks_each_read_back_their_own_data() {
         assert!(h.join().unwrap());
     }
 }
+
+#[test]
+fn writes_succeed_until_the_injected_limit_and_fail_from_then_on() {
+    let db = TestDb::new();
+    let fm = db.open();
+    fm.fail_after_writes(2);
+
+    let results: Vec<bool> = (0..4)
+        .map(|n| {
+            fm.write(&BlockId::new("testfile", n), &page_filled_with(1))
+                .is_ok()
+        })
+        .collect();
+
+    assert_eq!(results, [true, true, false, false]);
+}
+
+#[test]
+fn a_write_that_fails_by_injection_leaves_the_disk_unchanged() {
+    let db = TestDb::new();
+    let fm = db.open();
+    write_block(&fm, "testfile", 0, &page_filled_with(1));
+    fm.fail_after_writes(0);
+
+    let _ = fm.write(&BlockId::new("testfile", 0), &page_filled_with(2));
+
+    assert_eq!(read_block(&db.open(), "testfile", 0), page_filled_with(1));
+}
+
+#[test]
+fn an_append_that_fails_by_injection_does_not_grow_the_file() {
+    let db = TestDb::new();
+    let fm = db.open();
+    fm.append("testfile").unwrap();
+    fm.fail_after_writes(0);
+
+    assert!(fm.append("testfile").is_err());
+
+    assert_eq!(db.open().length("testfile").unwrap(), 1);
+}
+
+#[test]
+fn appends_count_toward_the_injected_limit() {
+    let db = TestDb::new();
+    let fm = db.open();
+    fm.fail_after_writes(1);
+    fm.append("testfile").unwrap();
+
+    assert!(
+        fm.write(&BlockId::new("testfile", 0), &page_filled_with(1))
+            .is_err()
+    );
+}
+
+#[test]
+fn reads_still_work_after_writes_start_failing() {
+    let db = TestDb::new();
+    let fm = db.open();
+    write_block(&fm, "testfile", 0, &page_filled_with(1));
+    fm.fail_after_writes(0);
+
+    assert_eq!(read_block(&fm, "testfile", 0), page_filled_with(1));
+}
