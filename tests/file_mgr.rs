@@ -1,8 +1,6 @@
-//! Chapter 3 のファイルマネージャの仕様。
-//!
 //! ここで確かめられる永続性は「開き直しても読める」ことまでで、OSのページキャッシュに
 //! 残っているだけのデータでも通る。電源喪失に対する契約(`sync_data` の呼び出し)は
-//! このテストでは検証できない。LEARNING.md の未検証事項を参照。
+//! このテストでは検証できない。
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -15,7 +13,6 @@ use tempfile::TempDir;
 
 const BLOCK_SIZE: usize = 400;
 
-/// テストごとに使い捨てるデータベースのディレクトリ。
 struct TestDb {
     _dir: TempDir,
     path: PathBuf,
@@ -51,8 +48,6 @@ fn write_block(fm: &FileMgr, filename: &str, blknum: i32, p: &Page) {
     fm.write(&BlockId::new(filename, blknum), p).unwrap();
 }
 
-// ---- ブロックの読み書き ----
-
 #[test]
 fn a_written_block_reads_back_unchanged() {
     let db = TestDb::new();
@@ -80,7 +75,6 @@ fn writing_a_block_leaves_its_neighbours_unchanged() {
     assert_eq!(read_block(&fm, "f", 2), page_filled_with(3));
 }
 
-/// 「常にブロック境界から、ちょうど1ブロック分」をディスク上の配置で確かめる。
 #[test]
 fn block_n_occupies_bytes_n_times_block_size_onward_in_the_file() {
     let db = TestDb::new();
@@ -104,8 +98,6 @@ fn the_same_block_number_in_two_files_holds_separate_data() {
     assert_eq!(read_block(&fm, "a", 0), page_filled_with(1));
     assert_eq!(read_block(&fm, "b", 0), page_filled_with(2));
 }
-
-// ---- ファイルの長さ ----
 
 #[test]
 fn a_file_that_was_never_written_has_no_blocks() {
@@ -135,8 +127,6 @@ fn length_counts_whole_blocks() {
 
     assert_eq!(fm.length("f").unwrap(), 3);
 }
-
-// ---- append ----
 
 #[test]
 fn append_returns_the_block_just_past_the_end() {
@@ -171,9 +161,6 @@ fn append_leaves_existing_blocks_unchanged() {
     assert_eq!(read_block(&fm, "f", 0), page_filled_with(7));
 }
 
-// ---- ファイル末尾の先 ----
-
-/// 本書のコードではページに以前の内容が残る。ここではゼロに見えると定義した。
 #[test]
 fn a_block_past_the_end_reads_as_zeros() {
     let db = TestDb::new();
@@ -202,8 +189,6 @@ fn blocks_skipped_by_a_write_past_the_end_read_as_zeros() {
     assert_eq!(read_block(&fm, "f", 0), zero_page());
     assert_eq!(read_block(&fm, "f", 1), zero_page());
 }
-
-// ---- 末尾の半端なブロック(途中で切れた書き込みの跡) ----
 
 /// ブロック1個と、その後ろに 0x55 が10バイトだけ続くファイルを置く。
 fn db_with_a_trailing_partial_block() -> TestDb {
@@ -241,8 +226,6 @@ fn append_replaces_a_trailing_partial_block_with_a_zeroed_block() {
     assert_eq!(blk, BlockId::new("f", 1));
     assert_eq!(read_block(&fm, "f", 1), zero_page());
 }
-
-// ---- 開き直し ----
 
 #[test]
 fn a_directory_that_did_not_exist_is_reported_as_new() {
@@ -298,8 +281,6 @@ fn other_files_are_kept_on_startup() {
     assert!(db.path.join("attempt").exists());
 }
 
-// ---- 不正な入力 ----
-
 #[test]
 fn reading_a_negative_block_number_is_rejected() {
     let db = TestDb::new();
@@ -349,8 +330,6 @@ fn a_regular_file_cannot_be_opened_as_a_database_directory() {
 
     assert_eq!(err.kind(), ErrorKind::NotADirectory);
 }
-
-// ---- 並行実行 ----
 
 #[test]
 fn concurrent_appends_never_return_the_same_block_twice() {

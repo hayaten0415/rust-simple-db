@@ -35,7 +35,7 @@ PDFは `.gitignore` で除外しており、リポジトリには含めない。
 .
 ├── CLAUDE.md          # 学習・実装の進め方(Claude Code向けの指示)
 ├── README.md
-├── LEARNING.md        # 学習の現在地・設計判断・不変条件の記録
+├── LEARNING.md        # 学習の現在地と未検証事項
 ├── Cargo.toml
 ├── docs/
 │   ├── roadmap.md     # 章ごとの実装計画と進捗

@@ -6,8 +6,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::{BlockId, Page};
 
-/// OSのファイルシステムとやり取りする唯一のコンポーネント(本書 Fig. 3.15)。
-///
 /// 読み書きは常にブロック境界から、ちょうど1ブロック分だけ行う。
 ///
 /// # 永続化の契約
@@ -26,8 +24,6 @@ pub struct FileMgr {
 }
 
 impl FileMgr {
-    /// `db_directory` をデータベースのディレクトリとして開く。無ければ作る。
-    ///
     /// 名前が "temp" で始まるファイルは、前回の実行が残した一時テーブルとみなして削除する。
     pub fn new(db_directory: impl AsRef<Path>, blocksize: usize) -> io::Result<Self> {
         assert!(blocksize > 0, "block size must be positive");
@@ -50,8 +46,6 @@ impl FileMgr {
         })
     }
 
-    /// ブロック `blk` の内容をページ `p` に読み込む。
-    ///
     /// ファイルの末尾より先を読んだ場合、足りない部分はゼロで埋める。本書のコードは読めた
     /// バイト数を確認しないので、ページに以前の内容が残る。それは意図した挙動ではないため、
     /// 「まだ書かれていないブロックはゼロに見える」と定義した。
@@ -75,8 +69,6 @@ impl FileMgr {
         Ok(())
     }
 
-    /// ページ `p` の内容をブロック `blk` に書き、同期してから戻る。
-    ///
     /// ファイルの末尾より先のブロックに書くと、ファイルはそこまで伸びる。
     pub fn write(&self, blk: &BlockId, p: &Page) -> io::Result<()> {
         self.check_page_size(p);
@@ -88,7 +80,6 @@ impl FileMgr {
         f.sync_data()
     }
 
-    /// ファイルの末尾にゼロで埋めたブロックを1個追加し、その `BlockId` を返す。
     pub fn append(&self, filename: &str) -> io::Result<BlockId> {
         let mut files = self.lock_files();
         let f = self.get_file(&mut files, filename)?;
@@ -107,7 +98,6 @@ impl FileMgr {
         self.blocks_in(f)
     }
 
-    /// このディレクトリを今回の `new` で新しく作ったかどうか。新規データベースの初期化に使う。
     pub fn is_new(&self) -> bool {
         self.is_new
     }

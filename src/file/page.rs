@@ -1,26 +1,20 @@
-/// ブロック1個分の内容を保持するメモリ領域(本書 Fig. 3.14)。
-///
 /// 任意のオフセットに整数・バイト列・文字列を読み書きできる。どのオフセットに何を置いたかを
 /// 覚えておくのは呼び出し側の責任で、`Page` 自身は中身の構造を知らない。
-///
 /// 範囲外のオフセットを渡すとpanicする。本書の `ByteBuffer` が実行時例外を投げるのと同じ扱い。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     bytes: Box<[u8]>,
 }
 
-/// 整数1個のバイト数。バイト列・文字列の長さプレフィックスにも使う。
 const INT_BYTES: usize = size_of::<i32>();
 
 impl Page {
-    /// ゼロで埋めた `blocksize` バイトのページを作る。
     pub fn new(blocksize: usize) -> Self {
         Self {
             bytes: vec![0; blocksize].into_boxed_slice(),
         }
     }
 
-    /// 既存のバイト列を包んだページを作る。ログレコードの組み立てと解読に使う。
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self {
             bytes: bytes.into_boxed_slice(),
@@ -72,19 +66,15 @@ impl Page {
         self.set_bytes(offset, val.as_bytes());
     }
 
-    /// `strlen` バイトの文字列を格納するのに必要なバイト数(長さプレフィックスを含む)。
-    ///
     /// 本書はASCII前提で「文字数」を受け取る。ここではUTF-8のバイト数で数える。
     pub const fn max_length(strlen: usize) -> usize {
         INT_BYTES + strlen
     }
 
-    /// ページ全体のバイト列。`FileMgr` がディスクへ書き出すときに使う。
     pub(crate) fn contents(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// ページ全体のバイト列。`FileMgr` がディスクから読み込むときに使う。
     pub(crate) fn contents_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
     }
