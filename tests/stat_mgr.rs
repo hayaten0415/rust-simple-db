@@ -1,5 +1,7 @@
+use std::io::ErrorKind;
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
@@ -24,6 +26,10 @@ struct TestDb {
 impl TestDb {
     /// バッファやロックが足りないときは、待たずにすぐ失敗する。
     fn new() -> Self {
+        Self::with_lock_wait(SHORT_WAIT)
+    }
+
+    fn with_lock_wait(lock_wait: Duration) -> Self {
         let dir = TempDir::new().unwrap();
         let fm = Arc::new(FileMgr::new(dir.path().join("db"), BLOCK_SIZE).unwrap());
         let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
@@ -38,7 +44,7 @@ impl TestDb {
             fm,
             lm,
             bm,
-            locks: Arc::new(LockTable::with_max_wait(SHORT_WAIT)),
+            locks: Arc::new(LockTable::with_max_wait(lock_wait)),
         }
     }
 
@@ -264,4 +270,150 @@ fn no_method_leaves_a_block_pinned() {
         free,
         "after measuring every table again"
     );
+}
+
+/// 統計を読むだけのトランザクションが、表全体に共有ロックをかける。
+/// 本の設計のままで、直していない。
+#[test]
+fn measuring_a_table_keeps_writers_out_until_the_measuring_transaction_ends() {
+    let db = TestDb::new();
+    let tm = db.commit_empty_tables();
+    let setup = db.begin();
+    let sm = StatMgr::new(Arc::clone(&tm), &setup).unwrap();
+    tm.create_table("V", &schema(), &setup).unwrap();
+    insert(&setup, "V", 1);
+    setup.commit().unwrap();
+    let planner = db.begin();
+    assert_eq!(records(&sm, "V", &planner), 1);
+    let writer = db.begin();
+
+    let mut scan = TableScan::new(&writer, "V", layout()).unwrap();
+    assert_eq!(scan.insert().unwrap_err().kind(), ErrorKind::TimedOut);
+    drop(scan);
+    writer.rollback().unwrap();
+
+    planner.commit().unwrap();
+    let writer = db.begin();
+    insert(&writer, "V", 1);
+}
+
+/// 100回を超えた呼び出しに当たったトランザクションは、聞いていない表にまで
+/// 共有ロックをかける。本の設計のままで、直していない。
+#[test]
+fn the_call_that_measures_everything_again_keeps_writers_out_of_every_table() {
+    let db = TestDb::new();
+    let tm = db.commit_empty_tables();
+    let setup = db.begin();
+    let sm = StatMgr::new(tm, &setup).unwrap();
+    setup.commit().unwrap();
+    let planner = db.begin();
+    for _ in 0..=REFRESH_INTERVAL {
+        records(&sm, "T", &planner);
+    }
+    let writer = db.begin();
+
+    let mut scan = TableScan::new(&writer, "U", layout()).unwrap();
+    assert_eq!(scan.insert().unwrap_err().kind(), ErrorKind::TimedOut);
+}
+
+#[test]
+fn measuring_everything_again_that_failed_leaves_the_statistics_as_they_were() {
+    let db = TestDb::new();
+    let tm = db.commit_empty_tables();
+    let setup = db.begin();
+    let sm = StatMgr::new(tm, &setup).unwrap();
+    insert(&setup, "U", 4);
+    setup.commit().unwrap();
+    let writer = db.begin();
+    insert(&writer, "T", 1);
+    let planner = db.begin();
+    for _ in 0..REFRESH_INTERVAL {
+        assert_eq!(records(&sm, "U", &planner), 0);
+    }
+
+    // T を数えようとして、書いているトランザクションのロックを待ち、時間切れになる。
+    let err = sm.get_stat_info("U", layout(), &planner).unwrap_err();
+
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    planner.rollback().unwrap();
+    let planner = db.begin();
+    assert_eq!(records(&sm, "U", &planner), 0);
+}
+
+const LONG_WAIT: Duration = Duration::from_secs(2);
+/// 相手のスレッドが、ロックを待つところまで進むのを待つ時間。
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// あるトランザクションが表を数える途中でロックを待っていても、
+/// ほかのトランザクションは、すでに分かっている統計をすぐに受け取れる。
+#[test]
+fn a_transaction_waiting_for_a_lock_while_measuring_does_not_hold_up_the_others() {
+    let db = TestDb::with_lock_wait(LONG_WAIT);
+    let tm = db.commit_empty_tables();
+    let setup = db.begin();
+    let sm = StatMgr::new(Arc::clone(&tm), &setup).unwrap();
+    tm.create_table("V", &schema(), &setup).unwrap();
+    setup.commit().unwrap();
+    let writer = db.begin();
+    insert(&writer, "V", 1);
+
+    thread::scope(|threads| {
+        let waiting = threads.spawn(|| {
+            let tx = db.begin();
+            let result = sm.get_stat_info("V", layout(), &tx);
+            tx.rollback().unwrap();
+            result
+        });
+        thread::sleep(SETTLE);
+        let tx = db.begin();
+
+        let started = Instant::now();
+        assert_eq!(records(&sm, "T", &tx), 0);
+        let waited = started.elapsed();
+
+        assert!(waited < LONG_WAIT / 2, "waited {waited:?}");
+        let err = waiting.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+    });
+}
+
+/// 全部を数え直している間も、ほかのトランザクションは前の統計を受け取る。
+/// 数え直しが終わるまで、統計は変わらない。
+#[test]
+fn while_everything_is_measured_again_the_others_get_the_statistics_from_before() {
+    let db = TestDb::with_lock_wait(LONG_WAIT);
+    let tm = db.commit_empty_tables();
+    let setup = db.begin();
+    let sm = StatMgr::new(Arc::clone(&tm), &setup).unwrap();
+    tm.create_table("V", &schema(), &setup).unwrap();
+    tm.create_table("W", &schema(), &setup).unwrap();
+    assert_eq!(records(&sm, "W", &setup), 0);
+    insert(&setup, "W", 4);
+    setup.commit().unwrap();
+    let writer = db.begin();
+    insert(&writer, "V", 1);
+
+    thread::scope(|threads| {
+        // 数え直しは T、U、V、W の順に進み、V でロックを待つ。
+        let measuring = threads.spawn(|| {
+            let tx = db.begin();
+            let mut result = Ok(());
+            for _ in 0..REFRESH_INTERVAL {
+                result = sm.get_stat_info("T", layout(), &tx).map(drop);
+            }
+            tx.rollback().unwrap();
+            result
+        });
+        thread::sleep(SETTLE);
+        let tx = db.begin();
+
+        let started = Instant::now();
+        let found = records(&sm, "W", &tx);
+        let waited = started.elapsed();
+
+        assert!(waited < LONG_WAIT / 2, "waited {waited:?}");
+        assert_eq!(found, 0);
+        let err = measuring.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+    });
 }

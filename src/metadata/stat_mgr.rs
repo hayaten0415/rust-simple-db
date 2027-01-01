@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::metadata::TableMgr;
 use crate::record::{Layout, TableScan};
@@ -31,7 +31,6 @@ impl StatInfo {
     }
 }
 
-#[derive(Default)]
 struct State {
     table_stats: HashMap<String, StatInfo>,
     num_calls: u32,
@@ -45,50 +44,67 @@ pub struct StatMgr {
 
 impl StatMgr {
     pub fn new(tbl_mgr: Arc<TableMgr>, tx: &Transaction) -> io::Result<Self> {
-        let sm = Self {
+        let table_stats = measure_all(&tbl_mgr, tx)?;
+        Ok(Self {
             tbl_mgr,
-            state: Mutex::new(State::default()),
-        };
-        sm.refresh(&mut sm.lock(), tx)?;
-        Ok(sm)
+            state: Mutex::new(State {
+                table_stats,
+                num_calls: 0,
+            }),
+        })
     }
 
+    // 表を数える間は、Mutexを持たない。数える処理は、ほかのトランザクションのロックを
+    // 待つことがあり、その間、統計を使いたい全員を止めてしまうため。
     pub fn get_stat_info(
         &self,
         tblname: &str,
         layout: Arc<Layout>,
         tx: &Transaction,
     ) -> io::Result<StatInfo> {
-        let mut state = self.lock();
-        state.num_calls += 1;
-        if state.num_calls > REFRESH_INTERVAL {
-            self.refresh(&mut state, tx)?;
+        if self.count_call() {
+            // 全部そろってから入れ替える。数えている間と、途中で失敗したときは、
+            // 前の統計がそのまま使われる。
+            let table_stats = measure_all(&self.tbl_mgr, tx)?;
+            self.lock().table_stats = table_stats;
         }
-        if let Some(si) = state.table_stats.get(tblname) {
-            return Ok(*si);
+        let known = self.lock().table_stats.get(tblname).copied();
+        if let Some(si) = known {
+            return Ok(si);
         }
         let si = measure(tblname, layout, tx)?;
-        state.table_stats.insert(tblname.to_string(), si);
+        self.lock().table_stats.insert(tblname.to_string(), si);
         Ok(si)
     }
 
-    fn refresh(&self, state: &mut State, tx: &Transaction) -> io::Result<()> {
-        state.table_stats.clear();
-        state.num_calls = 0;
-        for tblname in self.tbl_mgr.table_names(tx)? {
-            if let Some(layout) = self.tbl_mgr.get_layout(&tblname, tx)? {
-                let si = measure(&tblname, Arc::new(layout), tx)?;
-                state.table_stats.insert(tblname, si);
-            }
+    /// 全部を数え直す番なら、回数を0に戻して `true` を返す。
+    /// 数え直しが失敗しても、次に試すのは100回先になる。
+    fn count_call(&self) -> bool {
+        let mut state = self.lock();
+        state.num_calls += 1;
+        let due = state.num_calls > REFRESH_INTERVAL;
+        if due {
+            state.num_calls = 0;
         }
-        Ok(())
+        due
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .expect("a thread panicked while holding the statistics")
     }
+}
+
+fn measure_all(tbl_mgr: &TableMgr, tx: &Transaction) -> io::Result<HashMap<String, StatInfo>> {
+    let mut table_stats = HashMap::new();
+    for tblname in tbl_mgr.table_names(tx)? {
+        if let Some(layout) = tbl_mgr.get_layout(&tblname, tx)? {
+            let si = measure(&tblname, Arc::new(layout), tx)?;
+            table_stats.insert(tblname, si);
+        }
+    }
+    Ok(table_stats)
 }
 
 fn measure(tblname: &str, layout: Arc<Layout>, tx: &Transaction) -> io::Result<StatInfo> {
