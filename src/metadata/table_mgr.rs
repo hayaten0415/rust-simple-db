@@ -127,7 +127,7 @@ impl TableMgr {
     }
 }
 
-fn check_name(name: &str) -> io::Result<()> {
+pub(super) fn check_name(name: &str) -> io::Result<()> {
     if name.len() > MAX_NAME {
         return Err(invalid(format!(
             "the name {name} is longer than {MAX_NAME} bytes"
@@ -144,7 +144,7 @@ fn from_stored(value: i32) -> io::Result<usize> {
     usize::try_from(value).map_err(|_| corrupt(format!("negative size {value}")))
 }
 
-fn invalid(detail: String) -> io::Error {
+pub(super) fn invalid(detail: String) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, detail)
 }
 
