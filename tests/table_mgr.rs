@@ -473,25 +473,40 @@ fn no_method_leaves_a_block_pinned() {
     assert_eq!(tx.available_buffs(), free, "after a rejected create_table");
 }
 
-/// バッファが1つしか無いと、fldcat のブロックを読み込むには、書きかけの tblcat の
-/// ブロックを先に書き出すことになる。その書き出しを失敗させる。
+/// バッファが1つしか無いと、別のブロックを読み込むたびに、書きかけのブロックを書き出す。
+/// その書き込みを、1回目から順に失敗させる。どこで失敗しても、ピンは残らず、
+/// ロールバックすれば表は無かったことになる。
 #[test]
 fn a_create_table_that_failed_partway_leaves_no_block_pinned_and_can_be_rolled_back() {
-    let db = TestDb::with_pool_size(1);
-    let tm = db.commit_tables(&[("dept", dept())]);
-    let tx = db.begin();
-    let before = catalog_rows(&tm, &tx);
-    let free = tx.available_buffs();
-    db.fm.fail_after_writes(0);
+    let mut stopped_partway = false;
+    for successful_writes in 0.. {
+        let db = TestDb::with_pool_size(1);
+        let tm = db.commit_tables(&[("dept", dept())]);
+        let tx = db.begin();
+        let before = catalog_rows(&tm, &tx);
+        let free = tx.available_buffs();
+        db.fm.fail_after_writes(successful_writes);
 
-    tm.create_table("student", &student(), &tx).unwrap_err();
+        if tm.create_table("student", &student(), &tx).is_ok() {
+            break;
+        }
 
-    assert_eq!(tx.available_buffs(), free);
-    db.fm.fail_after_writes(usize::MAX);
-    tx.rollback().unwrap();
-    let tx = db.begin();
-    assert!(tm.get_table_info("student", &tx).unwrap().is_none());
-    assert_eq!(catalog_rows(&tm, &tx), before);
+        assert_eq!(tx.available_buffs(), free, "{successful_writes} writes");
+        db.fm.fail_after_writes(usize::MAX);
+        // カタログを壊れた途中の状態で読むと、エラーになることもある。
+        stopped_partway |= matches!(tm.get_table_info("student", &tx), Ok(Some(_)) | Err(_));
+        tx.rollback().unwrap();
+        let tx = db.begin();
+        assert!(
+            tm.get_table_info("student", &tx).unwrap().is_none(),
+            "{successful_writes} writes"
+        );
+        assert_eq!(catalog_rows(&tm, &tx), before, "{successful_writes} writes");
+    }
+    assert!(
+        stopped_partway,
+        "no failure point left the catalog half written"
+    );
 }
 
 /// 作成をまだコミットしていない表は、ほかのトランザクションから読めない。

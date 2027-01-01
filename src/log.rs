@@ -118,10 +118,14 @@ impl State {
 /// ゼロのブロックを足してから boundary を書くと、その間で止まったときに
 /// boundary が 0 の読めないブロックが残る。初期化済みの内容を1回で書く。
 /// ログファイルを伸ばすのはログマネージャだけであることに頼っている。
+// 書き込みが成功するまで、`logpage` には触れない。先に空に戻すと、失敗したときに、
+// 空のページが前のブロックのものとして残り、次の書き出しが前のレコードを上書きする。
 fn append_new_block(fm: &FileMgr, logfile: &str, logpage: &mut Page) -> io::Result<BlockId> {
     let blk = BlockId::new(logfile, fm.length(logfile)?);
-    logpage.set_int(0, fm.block_size() as i32);
-    fm.write(&blk, logpage)?;
+    let mut empty = Page::new(fm.block_size());
+    empty.set_int(0, fm.block_size() as i32);
+    fm.write(&blk, &empty)?;
+    *logpage = empty;
     Ok(blk)
 }
 

@@ -399,3 +399,23 @@ fn concurrent_appends_lose_no_record_and_keep_each_threads_order() {
         assert_eq!(from_this_thread, (0..PER_THREAD).collect::<Vec<u8>>());
     }
 }
+
+/// ページが埋まると、今のページを書き出してから、新しいブロックを書く。
+/// 2つ目の書き込みが失敗したとき、メモリ上のページだけが空に戻っていると、
+/// 次の書き出しが、書き出し済みのレコードを上書きする。
+#[test]
+fn a_failed_move_to_a_new_block_loses_no_record() {
+    let db = TestDb::new();
+    let fm = db.file_mgr();
+    let lm = LogMgr::new(Arc::clone(&fm), LOG_FILE).unwrap();
+    for tag in 1..=4 {
+        lm.append(&rec(tag)).unwrap();
+    }
+    fm.fail_after_writes(1);
+
+    lm.append(&rec(5)).unwrap_err();
+
+    fm.fail_after_writes(usize::MAX);
+    lm.append(&rec(6)).unwrap();
+    assert_eq!(all_records(&lm), [rec(6), rec(4), rec(3), rec(2), rec(1)]);
+}
