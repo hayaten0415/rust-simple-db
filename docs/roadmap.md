@@ -4,8 +4,8 @@
 |---|---|---|
 | Ch3 | File manager | 済 |
 | Ch4 | Log manager、Buffer manager | 済 |
-| Ch5 | Transaction(recovery、concurrency) | 次 |
-| Ch6 | Record | |
+| Ch5 | Transaction(recovery、concurrency) | 済 |
+| Ch6 | Record | 次 |
 | Ch7 | Metadata | |
 | Ch8 | Query processing | |
 | Ch9 | Parsing | |
