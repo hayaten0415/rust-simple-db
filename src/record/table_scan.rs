@@ -157,6 +157,12 @@ impl<'a> TableScan<'a> {
         Ok(())
     }
 
+    /// 表のファイルにあるブロックの数。レコードが無いブロックも数える。
+    pub fn block_count(&self) -> io::Result<usize> {
+        let blocks = self.tx.size(&self.filename)?;
+        Ok(usize::try_from(blocks).expect("a file never has a negative number of blocks"))
+    }
+
     fn at_last_block(&self) -> io::Result<bool> {
         Ok(self.page().block().number() == self.tx.size(&self.filename)? - 1)
     }

@@ -116,6 +116,16 @@ impl TableMgr {
         Ok(Some(Layout::from_stored(schema, offsets, slot_size)))
     }
 
+    /// カタログの表も含む。
+    pub(super) fn table_names(&self, tx: &Transaction) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        let mut tcat = TableScan::new(tx, TBLCAT, Arc::clone(&self.tcat_layout))?;
+        while tcat.next()? {
+            names.push(tcat.get_string("tblname")?);
+        }
+        Ok(names)
+    }
+
     fn slot_size_of(&self, tblname: &str, tx: &Transaction) -> io::Result<Option<usize>> {
         let mut tcat = TableScan::new(tx, TBLCAT, Arc::clone(&self.tcat_layout))?;
         while tcat.next()? {
