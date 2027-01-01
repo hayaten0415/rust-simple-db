@@ -35,6 +35,30 @@ impl TestDb {
         }
     }
 
+    /// プロセスの異常終了と再起動を模す。メモリ上のログとバッファは失われ、ディスクだけが残る。
+    fn crash_and_restart(&mut self) {
+        self.fm = Arc::new(FileMgr::new(&self.path, BLOCK_SIZE).unwrap());
+        self.lm = Arc::new(LogMgr::new(Arc::clone(&self.fm), LOG_FILE).unwrap());
+        self.bm = Arc::new(BufferMgr::new(
+            Arc::clone(&self.fm),
+            Arc::clone(&self.lm),
+            POOL_SIZE,
+        ));
+    }
+
+    fn recover(&self) {
+        self.begin().recover().unwrap();
+    }
+
+    /// プールを別のブロックで埋めて、固定されていないバッファをすべてディスクへ書き出させる。
+    fn evict_unpinned_buffers(&self) {
+        let mut tx = self.begin();
+        for n in 10..10 + POOL_SIZE as i32 {
+            tx.pin(&BlockId::new("testfile", n)).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
     fn begin(&self) -> Transaction {
         Transaction::new(
             Arc::clone(&self.fm),
@@ -284,4 +308,110 @@ fn rollback_restores_a_value_that_had_already_reached_disk() {
     tx.rollback().unwrap();
 
     assert_eq!(db.int_on_disk(&blk(), 80), 1);
+}
+
+/// 未コミットの変更をディスクに届かせたまま、終わらせずに放置する。
+fn leave_unfinished_change_on_disk(db: &TestDb, offset: usize, val: i32) {
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_int(&blk(), offset, val, true).unwrap();
+    tx.unpin(&blk());
+    db.evict_unpinned_buffers();
+    assert_eq!(db.int_on_disk(&blk(), offset), val);
+}
+
+#[test]
+fn recovery_undoes_the_changes_of_a_transaction_that_never_finished() {
+    let mut db = TestDb::new();
+    commit_value(&db, 80, 1);
+    leave_unfinished_change_on_disk(&db, 80, 2);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 1);
+}
+
+#[test]
+fn recovery_keeps_the_changes_of_a_committed_transaction() {
+    let mut db = TestDb::new();
+    commit_value(&db, 80, 1);
+    commit_value(&db, 80, 2);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 2);
+}
+
+/// ロールバック済みの更新をもう一度戻すと、その後にコミットされた値を壊す。
+#[test]
+fn recovery_does_not_undo_a_rolled_back_transaction_again() {
+    let mut db = TestDb::new();
+    commit_value(&db, 80, 1);
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_int(&blk(), 80, 2, true).unwrap();
+    tx.rollback().unwrap();
+    commit_value(&db, 80, 3);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 3);
+}
+
+#[test]
+fn recovery_undoes_an_unfinished_transaction_that_started_before_a_committed_one() {
+    let mut db = TestDb::new();
+    leave_unfinished_change_on_disk(&db, 80, 2);
+    commit_value(&db, 120, 5);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 0);
+    assert_eq!(db.int_on_disk(&blk(), 120), 5);
+}
+
+/// 前回のリカバリより古いレコードを読むと、そこで戻した更新をもう一度戻してしまう。
+/// ログに書かない変更を挟んで、戻し直しが起きれば値が変わるようにしている。
+#[test]
+fn recovery_does_not_read_past_the_checkpoint_of_the_previous_recovery() {
+    let mut db = TestDb::new();
+    commit_value(&db, 80, 1);
+    leave_unfinished_change_on_disk(&db, 80, 2);
+    db.crash_and_restart();
+    db.recover();
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_int(&blk(), 80, 9, false).unwrap();
+    tx.commit().unwrap();
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 9);
+}
+
+#[test]
+fn recovery_releases_every_buffer_it_used() {
+    let mut db = TestDb::new();
+    leave_unfinished_change_on_disk(&db, 80, 2);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.bm.available(), POOL_SIZE);
+}
+
+#[test]
+fn recovery_ends_the_log_on_disk_with_a_checkpoint_record() {
+    let mut db = TestDb::new();
+    leave_unfinished_change_on_disk(&db, 80, 2);
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.log_on_disk().last(), Some(&LogRecord::Checkpoint));
 }

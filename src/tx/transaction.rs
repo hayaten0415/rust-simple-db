@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -121,6 +121,43 @@ impl Transaction {
                 } if txnum == self.txnum => {
                     self.pin(&blk)?;
                     // 元に戻す操作をログに書くと、それをさらに元に戻すことになる。
+                    self.set_int(&blk, offset, old_val, false)?;
+                    self.unpin(&blk);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// 起動時に、ほかのトランザクションが始まる前に呼ぶ。終わっていないトランザクションの
+    /// 変更をすべて元に戻し、次回のリカバリがここより古いログを読まずに済む印を書く。
+    pub fn recover(mut self) -> io::Result<()> {
+        self.undo_unfinished_transactions()?;
+        self.bm.flush_all(self.txnum)?;
+        let lsn = self.lm.append(&LogRecord::Checkpoint.to_bytes())?;
+        self.lm.flush(lsn)?;
+        self.unpin_all();
+        Ok(())
+    }
+
+    /// 新しい順に読むので、更新レコードを見た時点で、そのトランザクションが終わったかどうかは
+    /// 既に分かっている。
+    fn undo_unfinished_transactions(&mut self) -> io::Result<()> {
+        let mut finished = HashSet::new();
+        for bytes in self.lm.iterator()? {
+            match LogRecord::from_bytes(&bytes?)? {
+                LogRecord::Checkpoint => break,
+                LogRecord::Commit { txnum } | LogRecord::Rollback { txnum } => {
+                    finished.insert(txnum);
+                }
+                LogRecord::SetInt {
+                    txnum,
+                    blk,
+                    offset,
+                    old_val,
+                } if !finished.contains(&txnum) => {
+                    self.pin(&blk)?;
                     self.set_int(&blk, offset, old_val, false)?;
                     self.unpin(&blk);
                 }
