@@ -91,6 +91,36 @@ impl Transaction {
         Ok(())
     }
 
+    pub fn get_string(&mut self, blk: &BlockId, offset: usize) -> io::Result<String> {
+        self.locks.s_lock(blk)?;
+        let buffer = self.buffer(blk).lock().unwrap();
+        Ok(buffer.contents().get_string(offset))
+    }
+
+    pub fn set_string(
+        &mut self,
+        blk: &BlockId,
+        offset: usize,
+        val: &str,
+        ok_to_log: bool,
+    ) -> io::Result<()> {
+        self.locks.x_lock(blk)?;
+        let mut buffer = self.buffer(blk).lock().unwrap();
+        let mut lsn = -1;
+        if ok_to_log {
+            let rec = LogRecord::SetString {
+                txnum: self.txnum,
+                blk: blk.clone(),
+                offset,
+                old_val: buffer.contents().get_string(offset),
+            };
+            lsn = self.lm.append(&rec.to_bytes())?;
+        }
+        buffer.contents_mut().set_string(offset, val);
+        buffer.set_modified(self.txnum, lsn);
+        Ok(())
+    }
+
     /// 戻った時点で、このトランザクションの変更はすべてディスク上にある。
     pub fn commit(mut self) -> io::Result<()> {
         // コミット済みの変更を必ずディスクに置くことで、リカバリでやり直す必要をなくす。
@@ -124,16 +154,10 @@ impl Transaction {
             let rec = LogRecord::from_bytes(&bytes?)?;
             match rec {
                 LogRecord::Start { txnum } if txnum == self.txnum => break,
-                LogRecord::SetInt {
-                    txnum,
-                    blk,
-                    offset,
-                    old_val,
-                } if txnum == self.txnum => {
-                    self.pin(&blk)?;
-                    // 元に戻す操作をログに書くと、それをさらに元に戻すことになる。
-                    self.set_int(&blk, offset, old_val, false)?;
-                    self.unpin(&blk);
+                LogRecord::SetInt { txnum, .. } | LogRecord::SetString { txnum, .. }
+                    if txnum == self.txnum =>
+                {
+                    self.undo(&rec)?
                 }
                 _ => {}
             }
@@ -158,23 +182,49 @@ impl Transaction {
     fn undo_unfinished_transactions(&mut self) -> io::Result<()> {
         let mut finished = HashSet::new();
         for bytes in self.lm.iterator()? {
-            match LogRecord::from_bytes(&bytes?)? {
+            let rec = LogRecord::from_bytes(&bytes?)?;
+            match rec {
                 LogRecord::Checkpoint => break,
                 LogRecord::Commit { txnum } | LogRecord::Rollback { txnum } => {
                     finished.insert(txnum);
                 }
-                LogRecord::SetInt {
-                    txnum,
-                    blk,
-                    offset,
-                    old_val,
-                } if !finished.contains(&txnum) => {
-                    self.pin(&blk)?;
-                    self.set_int(&blk, offset, old_val, false)?;
-                    self.unpin(&blk);
+                LogRecord::SetInt { txnum, .. } | LogRecord::SetString { txnum, .. }
+                    if !finished.contains(&txnum) =>
+                {
+                    self.undo(&rec)?
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// 更新レコードが覚えている古い値を書き戻す。更新レコード以外では何もしない。
+    fn undo(&mut self, rec: &LogRecord) -> io::Result<()> {
+        // 元に戻す操作をログに書くと、それをさらに元に戻すことになる。
+        const NO_LOG: bool = false;
+        match rec {
+            LogRecord::SetInt {
+                blk,
+                offset,
+                old_val,
+                ..
+            } => {
+                self.pin(blk)?;
+                self.set_int(blk, *offset, *old_val, NO_LOG)?;
+                self.unpin(blk);
+            }
+            LogRecord::SetString {
+                blk,
+                offset,
+                old_val,
+                ..
+            } => {
+                self.pin(blk)?;
+                self.set_string(blk, *offset, old_val, NO_LOG)?;
+                self.unpin(blk);
+            }
+            _ => {}
         }
         Ok(())
     }

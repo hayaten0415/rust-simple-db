@@ -78,6 +78,12 @@ impl TestDb {
         p.get_int(offset)
     }
 
+    fn string_on_disk(&self, blk: &BlockId, offset: usize) -> String {
+        let mut p = Page::new(BLOCK_SIZE);
+        self.fm.read(blk, &mut p).unwrap();
+        p.get_string(offset)
+    }
+
     /// ディスク上のログを、古い順に読む。
     fn log_on_disk(&self) -> Vec<LogRecord> {
         let fm = Arc::new(FileMgr::new(&self.path, BLOCK_SIZE).unwrap());
@@ -281,6 +287,7 @@ fn rollback_writes_no_update_record_for_what_it_undoes() {
     let mut tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
+    tx.set_string(&blk(), 200, "changed", true).unwrap();
 
     tx.rollback().unwrap();
 
@@ -291,6 +298,7 @@ fn rollback_writes_no_update_record_for_what_it_undoes() {
             [
                 LogRecord::Start { .. },
                 LogRecord::SetInt { .. },
+                LogRecord::SetString { .. },
                 LogRecord::Rollback { .. }
             ]
         ),
@@ -426,4 +434,126 @@ fn recovery_ends_the_log_on_disk_with_a_checkpoint_record() {
     db.recover();
 
     assert_eq!(db.log_on_disk().last(), Some(&LogRecord::Checkpoint));
+}
+
+fn commit_string(db: &TestDb, offset: usize, val: &str) {
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_string(&blk(), offset, val, true).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn a_committed_string_is_seen_by_a_later_transaction() {
+    let db = TestDb::new();
+    commit_string(&db, 200, "committed");
+
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+
+    assert_eq!(tx.get_string(&blk(), 200).unwrap(), "committed");
+}
+
+#[test]
+fn a_string_change_logs_the_old_string() {
+    let db = TestDb::new();
+    commit_string(&db, 200, "old");
+    commit_string(&db, 200, "new");
+
+    let log = db.log_on_disk();
+    let Some(LogRecord::SetString {
+        blk: logged_blk,
+        offset,
+        old_val,
+        ..
+    }) = log.iter().rev().nth(1)
+    else {
+        panic!("unexpected log: {log:?}");
+    };
+    assert_eq!(
+        (logged_blk, *offset, old_val.as_str()),
+        (&blk(), 200, "old")
+    );
+}
+
+#[test]
+fn a_string_changed_without_logging_writes_no_update_record() {
+    let db = TestDb::new();
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_string(&blk(), 200, "unlogged", false).unwrap();
+
+    tx.commit().unwrap();
+
+    let log = db.log_on_disk();
+    assert!(
+        matches!(
+            &log[..],
+            [LogRecord::Start { .. }, LogRecord::Commit { .. }]
+        ),
+        "unexpected log: {log:?}"
+    );
+    assert_eq!(db.string_on_disk(&blk(), 200), "unlogged");
+}
+
+/// 元の文字列より短い文字列と長い文字列の両方で上書きしてから戻す。
+#[test]
+fn rollback_restores_the_string_from_before_the_transaction() {
+    let db = TestDb::new();
+    commit_string(&db, 200, "original");
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_string(&blk(), 200, "x", true).unwrap();
+    tx.set_string(&blk(), 200, "much longer than the original", true)
+        .unwrap();
+
+    tx.rollback().unwrap();
+
+    assert_eq!(db.string_on_disk(&blk(), 200), "original");
+}
+
+#[test]
+fn rollback_restores_both_ints_and_strings() {
+    let db = TestDb::new();
+    commit_value(&db, 80, 1);
+    commit_string(&db, 200, "original");
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_int(&blk(), 80, 2, true).unwrap();
+    tx.set_string(&blk(), 200, "changed", true).unwrap();
+
+    tx.rollback().unwrap();
+
+    assert_eq!(db.int_on_disk(&blk(), 80), 1);
+    assert_eq!(db.string_on_disk(&blk(), 200), "original");
+}
+
+#[test]
+fn recovery_undoes_the_string_changes_of_a_transaction_that_never_finished() {
+    let mut db = TestDb::new();
+    commit_string(&db, 200, "original");
+    let mut tx = db.begin();
+    tx.pin(&blk()).unwrap();
+    tx.set_string(&blk(), 200, "x", true).unwrap();
+    tx.set_string(&blk(), 200, "never committed", true).unwrap();
+    tx.unpin(&blk());
+    db.evict_unpinned_buffers();
+    assert_eq!(db.string_on_disk(&blk(), 200), "never committed");
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.string_on_disk(&blk(), 200), "original");
+}
+
+#[test]
+fn recovery_leaves_the_string_changes_of_a_committed_transaction() {
+    let mut db = TestDb::new();
+    commit_string(&db, 200, "original");
+    commit_string(&db, 200, "committed");
+    db.crash_and_restart();
+
+    db.recover();
+
+    assert_eq!(db.string_on_disk(&blk(), 200), "committed");
 }

@@ -294,3 +294,27 @@ fn a_commit_that_failed_at_any_point_has_not_released_its_locks() {
     }
     panic!("the commit still failed after {MAX_WRITES} writes");
 }
+
+#[test]
+fn an_uncommitted_string_cannot_be_read_by_another_transaction() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin_pinned();
+    let mut tx2 = db.begin_pinned();
+    tx1.set_string(&blk_a(), 200, "uncommitted", true).unwrap();
+
+    assert!(timed_out(tx2.get_string(&blk_a(), 200)));
+}
+
+#[test]
+fn a_block_whose_string_was_read_by_another_transaction_cannot_be_changed() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin_pinned();
+    let mut tx2 = db.begin_pinned();
+    tx1.get_string(&blk_a(), 200).unwrap();
+    let records_before = db.log_record_count();
+
+    assert!(timed_out(tx2.set_string(&blk_a(), 200, "blocked", true)));
+
+    assert_eq!(tx1.get_string(&blk_a(), 200).unwrap(), "");
+    assert_eq!(db.log_record_count(), records_before);
+}
