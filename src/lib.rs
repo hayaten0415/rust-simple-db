@@ -5,5 +5,6 @@
 pub mod buffer;
 pub mod file;
 pub mod log;
+pub mod metadata;
 pub mod record;
 pub mod tx;
