@@ -7,7 +7,7 @@ use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
 use rust_simple_db::metadata::{IndexMgr, MAX_NAME, StatMgr, TableMgr};
-use rust_simple_db::record::{FieldType, Schema, TableScan};
+use rust_simple_db::record::{FieldType, Schema};
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
@@ -117,8 +117,8 @@ fn dept() -> Schema {
 }
 
 fn idxcat_rows(tm: &TableMgr, tx: &Transaction) -> usize {
-    let layout = Arc::new(tm.get_layout("idxcat", tx).unwrap().unwrap());
-    let mut scan = TableScan::new(tx, "idxcat", layout).unwrap();
+    let table = tm.get_table_info("idxcat", tx).unwrap().unwrap();
+    let mut scan = table.open(tx).unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;
@@ -201,8 +201,8 @@ fn the_estimates_of_an_index_come_from_the_statistics_of_its_table() {
     let db = TestDb::new();
     let tx = db.begin();
     let Mgrs { tm, .. } = db.commit_tables();
-    let layout = Arc::new(tm.get_layout("dept", &tx).unwrap().unwrap());
-    let mut scan = TableScan::new(&tx, "dept", layout).unwrap();
+    let table = tm.get_table_info("dept", &tx).unwrap().unwrap();
+    let mut scan = table.open(&tx).unwrap();
     for _ in 0..30 {
         scan.insert().unwrap();
     }

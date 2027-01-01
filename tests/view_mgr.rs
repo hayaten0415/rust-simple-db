@@ -7,7 +7,6 @@ use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
 use rust_simple_db::metadata::{MAX_NAME, MAX_VIEWDEF, TableMgr, ViewMgr};
-use rust_simple_db::record::TableScan;
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
@@ -94,8 +93,8 @@ fn open_catalog(tx: &Transaction) -> (TableMgr, ViewMgr) {
 }
 
 fn viewcat_rows(tm: &TableMgr, tx: &Transaction) -> usize {
-    let layout = Arc::new(tm.get_layout("viewcat", tx).unwrap().unwrap());
-    let mut scan = TableScan::new(tx, "viewcat", layout).unwrap();
+    let table = tm.get_table_info("viewcat", tx).unwrap().unwrap();
+    let mut scan = table.open(tx).unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;

@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::metadata::TableMgr;
-use crate::record::{Layout, TableScan};
+use crate::metadata::{TableInfo, TableMgr};
 use crate::tx::Transaction;
 
 /// この回数を超えた呼び出しで、全部の表を数え直す。
@@ -59,7 +58,7 @@ impl StatMgr {
     pub fn get_stat_info(
         &self,
         tblname: &str,
-        layout: Arc<Layout>,
+        table: &TableInfo,
         tx: &Transaction,
     ) -> io::Result<StatInfo> {
         if self.count_call() {
@@ -72,7 +71,7 @@ impl StatMgr {
         if let Some(si) = known {
             return Ok(si);
         }
-        let si = measure(tblname, layout, tx)?;
+        let si = measure(table, tx)?;
         self.lock().table_stats.insert(tblname.to_string(), si);
         Ok(si)
     }
@@ -99,17 +98,17 @@ impl StatMgr {
 fn measure_all(tbl_mgr: &TableMgr, tx: &Transaction) -> io::Result<HashMap<String, StatInfo>> {
     let mut table_stats = HashMap::new();
     for tblname in tbl_mgr.table_names(tx)? {
-        if let Some(layout) = tbl_mgr.get_layout(&tblname, tx)? {
-            let si = measure(&tblname, Arc::new(layout), tx)?;
+        if let Some(table) = tbl_mgr.get_table_info(&tblname, tx)? {
+            let si = measure(&table, tx)?;
             table_stats.insert(tblname, si);
         }
     }
     Ok(table_stats)
 }
 
-fn measure(tblname: &str, layout: Arc<Layout>, tx: &Transaction) -> io::Result<StatInfo> {
+fn measure(table: &TableInfo, tx: &Transaction) -> io::Result<StatInfo> {
     let mut num_recs = 0;
-    let mut scan = TableScan::new(tx, tblname, layout)?;
+    let mut scan = table.open(tx)?;
     while scan.next()? {
         num_recs += 1;
     }

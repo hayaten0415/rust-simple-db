@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
-use rust_simple_db::metadata::{StatInfo, StatMgr, TableMgr};
-use rust_simple_db::record::{Layout, Schema, TableScan};
+use rust_simple_db::metadata::{StatInfo, StatMgr, TableInfo, TableMgr};
+use rust_simple_db::record::Schema;
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
@@ -81,12 +81,14 @@ const PER_BLOCK: usize = 19;
 /// 本と同じく、この回数を超えた呼び出しで全表を計算し直す。
 const REFRESH_INTERVAL: usize = 100;
 
-fn layout() -> Arc<Layout> {
-    Arc::new(Layout::new(schema()))
+/// カタログから表を引く。読むだけなので、呼んだトランザクションには共有ロックしか残らない。
+fn table(tx: &Transaction, tblname: &str) -> TableInfo {
+    let tm = TableMgr::new(tx).unwrap();
+    tm.get_table_info(tblname, tx).unwrap().unwrap()
 }
 
 fn insert(tx: &Transaction, tblname: &str, count: usize) {
-    let mut scan = TableScan::new(tx, tblname, layout()).unwrap();
+    let mut scan = table(tx, tblname).open(tx).unwrap();
     for n in 0..count {
         scan.insert().unwrap();
         scan.set_int("A", n as i32).unwrap();
@@ -94,7 +96,7 @@ fn insert(tx: &Transaction, tblname: &str, count: usize) {
 }
 
 fn stats(sm: &StatMgr, tblname: &str, tx: &Transaction) -> StatInfo {
-    sm.get_stat_info(tblname, layout(), tx).unwrap()
+    sm.get_stat_info(tblname, &table(tx, tblname), tx).unwrap()
 }
 
 fn records(sm: &StatMgr, tblname: &str, tx: &Transaction) -> usize {
@@ -146,7 +148,7 @@ fn a_block_whose_records_were_all_deleted_is_still_counted() {
     let tm = db.commit_empty_tables();
     let tx = db.begin();
     insert(&tx, "T", 2 * PER_BLOCK + 1);
-    let mut scan = TableScan::new(&tx, "T", layout()).unwrap();
+    let mut scan = table(&tx, "T").open(&tx).unwrap();
     while scan.next().unwrap() {
         if scan.rid().block_number() == 2 {
             scan.delete().unwrap();
@@ -287,7 +289,7 @@ fn measuring_a_table_keeps_writers_out_until_the_measuring_transaction_ends() {
     assert_eq!(records(&sm, "V", &planner), 1);
     let writer = db.begin();
 
-    let mut scan = TableScan::new(&writer, "V", layout()).unwrap();
+    let mut scan = table(&writer, "V").open(&writer).unwrap();
     assert_eq!(scan.insert().unwrap_err().kind(), ErrorKind::TimedOut);
     drop(scan);
     writer.rollback().unwrap();
@@ -312,7 +314,7 @@ fn the_call_that_measures_everything_again_keeps_writers_out_of_every_table() {
     }
     let writer = db.begin();
 
-    let mut scan = TableScan::new(&writer, "U", layout()).unwrap();
+    let mut scan = table(&writer, "U").open(&writer).unwrap();
     assert_eq!(scan.insert().unwrap_err().kind(), ErrorKind::TimedOut);
 }
 
@@ -332,7 +334,9 @@ fn measuring_everything_again_that_failed_leaves_the_statistics_as_they_were() {
     }
 
     // T を数えようとして、書いているトランザクションのロックを待ち、時間切れになる。
-    let err = sm.get_stat_info("U", layout(), &planner).unwrap_err();
+    let err = sm
+        .get_stat_info("U", &table(&planner, "U"), &planner)
+        .unwrap_err();
 
     assert_eq!(err.kind(), ErrorKind::TimedOut);
     planner.rollback().unwrap();
@@ -360,7 +364,7 @@ fn a_transaction_waiting_for_a_lock_while_measuring_does_not_hold_up_the_others(
     thread::scope(|threads| {
         let waiting = threads.spawn(|| {
             let tx = db.begin();
-            let result = sm.get_stat_info("V", layout(), &tx);
+            let result = sm.get_stat_info("V", &table(&tx, "V"), &tx);
             tx.rollback().unwrap();
             result
         });
@@ -399,7 +403,7 @@ fn while_everything_is_measured_again_the_others_get_the_statistics_from_before(
             let tx = db.begin();
             let mut result = Ok(());
             for _ in 0..REFRESH_INTERVAL {
-                result = sm.get_stat_info("T", layout(), &tx).map(drop);
+                result = sm.get_stat_info("T", &table(&tx, "T"), &tx).map(drop);
             }
             tx.rollback().unwrap();
             result

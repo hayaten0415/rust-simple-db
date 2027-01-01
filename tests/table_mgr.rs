@@ -7,7 +7,7 @@ use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
 use rust_simple_db::metadata::{MAX_NAME, TableMgr};
-use rust_simple_db::record::{Layout, Schema, TableScan};
+use rust_simple_db::record::{Layout, Schema};
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
@@ -109,8 +109,8 @@ fn dept() -> Schema {
 /// `tblcat` と `fldcat` の行の数。
 fn catalog_rows(tm: &TableMgr, tx: &Transaction) -> (usize, usize) {
     let count = |tblname: &str| {
-        let layout = Arc::new(tm.get_layout(tblname, tx).unwrap().unwrap());
-        let mut scan = TableScan::new(tx, tblname, layout).unwrap();
+        let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
+        let mut scan = table.open(tx).unwrap();
         let mut rows = 0;
         while scan.next().unwrap() {
             rows += 1;
@@ -146,7 +146,12 @@ fn a_created_table_has_the_layout_computed_from_its_schema() {
 
     tm.create_table("student", &student(), &tx).unwrap();
 
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(student()));
 }
 
@@ -159,9 +164,19 @@ fn creating_another_table_leaves_the_layout_of_an_existing_table_unchanged() {
 
     tm.create_table("dept", &dept(), &tx).unwrap();
 
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(student()));
-    let layout = tm.get_layout("dept", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("dept", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(dept()));
 }
 
@@ -174,7 +189,13 @@ fn the_catalog_tables_describe_themselves() {
     let mut tblcat = Schema::new();
     tblcat.add_string_field("tblname", MAX_NAME);
     tblcat.add_int_field("slotsize");
-    let layout = tm.get_layout("tblcat", &tx).unwrap().unwrap();
+    tblcat.add_int_field("fileid");
+    let layout = tm
+        .get_table_info("tblcat", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(tblcat));
 
     let mut fldcat = Schema::new();
@@ -183,7 +204,12 @@ fn the_catalog_tables_describe_themselves() {
     fldcat.add_int_field("type");
     fldcat.add_int_field("length");
     fldcat.add_int_field("offset");
-    let layout = tm.get_layout("fldcat", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("fldcat", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(fldcat));
 }
 
@@ -194,7 +220,7 @@ fn a_table_that_was_never_created_has_no_layout() {
     let tm = TableMgr::new(&tx).unwrap();
     tm.create_table("student", &student(), &tx).unwrap();
 
-    assert!(tm.get_layout("dept", &tx).unwrap().is_none());
+    assert!(tm.get_table_info("dept", &tx).unwrap().is_none());
 }
 
 #[test]
@@ -209,7 +235,12 @@ fn creating_a_table_whose_name_is_taken_fails_and_changes_nothing() {
 
     assert_eq!(err.kind(), ErrorKind::AlreadyExists);
     assert_eq!(catalog_rows(&tm, &tx), before);
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(student()));
 }
 
@@ -235,7 +266,12 @@ fn names_of_exactly_the_maximum_length_are_accepted() {
 
     tm.create_table(&name, &schema, &tx).unwrap();
 
-    let layout = tm.get_layout(&name, &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info(&name, &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(schema));
 }
 
@@ -267,7 +303,7 @@ fn a_field_name_longer_than_the_maximum_is_rejected_and_changes_nothing() {
 
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert_eq!(catalog_rows(&tm, &tx), before);
-    assert!(tm.get_layout("t", &tx).unwrap().is_none());
+    assert!(tm.get_table_info("t", &tx).unwrap().is_none());
 }
 
 #[test]
@@ -303,7 +339,7 @@ fn a_record_that_exactly_fills_a_block_is_accepted() {
 
     tm.create_table("wide", &schema, &tx).unwrap();
 
-    assert!(tm.get_layout("wide", &tx).unwrap().is_some());
+    assert!(tm.get_table_info("wide", &tx).unwrap().is_some());
 }
 
 #[test]
@@ -330,7 +366,12 @@ fn a_committed_table_keeps_its_layout_across_a_restart() {
 
     let tx = db.begin();
     let tm = TableMgr::new(&tx).unwrap();
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(student()));
 }
 
@@ -347,9 +388,14 @@ fn a_table_whose_creation_was_rolled_back_does_not_exist() {
     tx.rollback().unwrap();
 
     let tx = db.begin();
-    assert!(tm.get_layout("student", &tx).unwrap().is_none());
+    assert!(tm.get_table_info("student", &tx).unwrap().is_none());
     assert_eq!(catalog_rows(&tm, &tx), before);
-    let layout = tm.get_layout("dept", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("dept", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(dept()));
 }
 
@@ -372,11 +418,16 @@ fn a_crash_at_any_point_leaves_a_created_table_complete_or_absent() {
 
         let tx = db.begin();
         let tm = TableMgr::new(&tx).unwrap();
-        let layout = tm.get_layout("dept", &tx).unwrap().unwrap();
+        let layout = tm
+            .get_table_info("dept", &tx)
+            .unwrap()
+            .unwrap()
+            .layout()
+            .clone();
         assert_same_layout(&layout, &Layout::new(dept()));
-        let found = tm.get_layout("student", &tx).unwrap();
+        let found = tm.get_table_info("student", &tx).unwrap();
         if committed {
-            assert_same_layout(&found.unwrap(), &Layout::new(student()));
+            assert_same_layout(found.unwrap().layout(), &Layout::new(student()));
             assert!(seen_absent, "no crash point was before the commit");
             return;
         }
@@ -410,9 +461,9 @@ fn no_method_leaves_a_block_pinned() {
     assert_eq!(tx.available_buffs(), free, "after new");
     tm.create_table("student", &student(), &tx).unwrap();
     assert_eq!(tx.available_buffs(), free, "after create_table");
-    tm.get_layout("student", &tx).unwrap().unwrap();
+    tm.get_table_info("student", &tx).unwrap().unwrap();
     assert_eq!(tx.available_buffs(), free, "after get_layout");
-    assert!(tm.get_layout("dept", &tx).unwrap().is_none());
+    assert!(tm.get_table_info("dept", &tx).unwrap().is_none());
     assert_eq!(
         tx.available_buffs(),
         free,
@@ -439,7 +490,7 @@ fn a_create_table_that_failed_partway_leaves_no_block_pinned_and_can_be_rolled_b
     db.fm.fail_after_writes(usize::MAX);
     tx.rollback().unwrap();
     let tx = db.begin();
-    assert!(tm.get_layout("student", &tx).unwrap().is_none());
+    assert!(tm.get_table_info("student", &tx).unwrap().is_none());
     assert_eq!(catalog_rows(&tm, &tx), before);
 }
 
@@ -453,7 +504,7 @@ fn a_table_being_created_cannot_be_looked_up_by_another_transaction() {
     tm.create_table("student", &student(), &creator).unwrap();
     let other = db.begin();
 
-    let err = tm.get_layout("student", &other).err().unwrap();
+    let err = tm.get_table_info("student", &other).err().unwrap();
 
     assert_eq!(err.kind(), ErrorKind::TimedOut);
 }
@@ -466,8 +517,8 @@ fn two_transactions_that_both_saw_a_name_free_cannot_both_create_it() {
     let tm = db.commit_tables(&[]);
     let first = db.begin();
     let second = db.begin();
-    assert!(tm.get_layout("student", &first).unwrap().is_none());
-    assert!(tm.get_layout("student", &second).unwrap().is_none());
+    assert!(tm.get_table_info("student", &first).unwrap().is_none());
+    assert!(tm.get_table_info("student", &second).unwrap().is_none());
 
     let err = tm.create_table("student", &student(), &first).unwrap_err();
 
@@ -476,12 +527,17 @@ fn two_transactions_that_both_saw_a_name_free_cannot_both_create_it() {
     tm.create_table("student", &dept(), &second).unwrap();
     second.commit().unwrap();
     let tx = db.begin();
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(dept()));
 }
 
 /// カタログだけがあるときの、`tblcat` と `fldcat` の行の数。
-const EMPTY_CATALOG: (usize, usize) = (2, 7);
+const EMPTY_CATALOG: (usize, usize) = (2, 8);
 
 #[test]
 fn opening_an_existing_catalog_does_not_create_it_again() {
@@ -506,14 +562,19 @@ fn a_catalog_whose_creation_was_rolled_back_is_created_by_the_next_start() {
     let tx = db.begin();
     TableMgr::new(&tx).unwrap();
     tx.rollback().unwrap();
-    assert!(db.fm.length("tblcat.tbl").unwrap() > 0);
+    assert!(db.fm.length("tbl0.tbl").unwrap() > 0);
 
     let tx = db.begin();
     let tm = TableMgr::new(&tx).unwrap();
 
     assert_eq!(catalog_rows(&tm, &tx), EMPTY_CATALOG);
     tm.create_table("student", &student(), &tx).unwrap();
-    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    let layout = tm
+        .get_table_info("student", &tx)
+        .unwrap()
+        .unwrap()
+        .layout()
+        .clone();
     assert_same_layout(&layout, &Layout::new(student()));
 }
 
@@ -538,7 +599,12 @@ fn a_crash_at_any_point_of_the_first_start_is_repaired_by_the_next_start() {
             "crash after {writes_before_crash} writes"
         );
         tm.create_table("student", &student(), &tx).unwrap();
-        let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+        let layout = tm
+            .get_table_info("student", &tx)
+            .unwrap()
+            .unwrap()
+            .layout()
+            .clone();
         assert_same_layout(&layout, &Layout::new(student()));
         tx.commit().unwrap();
         if committed {
@@ -554,4 +620,182 @@ fn start(db: &TestDb) -> io::Result<()> {
     let tx = db.try_begin()?;
     TableMgr::new(&tx)?;
     tx.commit()
+}
+
+fn insert_ints(tx: &Transaction, tm: &TableMgr, tblname: &str, values: &[i32]) {
+    let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
+    let mut scan = table.open(tx).unwrap();
+    for value in values {
+        scan.insert().unwrap();
+        scan.set_int("did", *value).unwrap();
+    }
+}
+
+fn ints(tx: &Transaction, tm: &TableMgr, tblname: &str) -> Vec<i32> {
+    let table = tm.get_table_info(tblname, tx).unwrap().unwrap();
+    let mut scan = table.open(tx).unwrap();
+    let mut found = Vec::new();
+    while scan.next().unwrap() {
+        found.push(scan.get_int("did").unwrap());
+    }
+    found
+}
+
+/// ファイルの名前が `temp` で始まると、起動のたびに一時ファイルとして消される。
+/// 表の名前が、そのままファイルの名前になってはいけない。
+#[test]
+fn a_table_whose_name_starts_with_temp_keeps_its_records_across_a_restart() {
+    let mut db = TestDb::new();
+    let tm = db.commit_tables(&[("temperature", dept())]);
+    let tx = db.begin();
+    insert_ints(&tx, &tm, "temperature", &[1, 2, 3]);
+    tx.commit().unwrap();
+
+    db.crash_restart_and_recover();
+
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    assert_eq!(ints(&tx, &tm, "temperature"), [1, 2, 3]);
+}
+
+#[test]
+fn a_table_whose_name_looks_like_a_path_stays_inside_the_database_directory() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[("../escape", dept())]);
+    let tx = db.begin();
+
+    insert_ints(&tx, &tm, "../escape", &[7]);
+
+    assert_eq!(ints(&tx, &tm, "../escape"), [7]);
+    let outside = db.path.parent().unwrap().join("escape.tbl");
+    assert!(!outside.exists(), "created {}", outside.display());
+}
+
+fn data_files(db: &TestDb) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(&db.path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".tbl"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn every_table_gets_a_file_of_its_own_named_by_a_number() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[("dept", dept()), ("Dept", dept())]);
+    let tx = db.begin();
+
+    insert_ints(&tx, &tm, "dept", &[1]);
+    insert_ints(&tx, &tm, "Dept", &[2, 3]);
+
+    assert_eq!(ints(&tx, &tm, "dept"), [1]);
+    assert_eq!(ints(&tx, &tm, "Dept"), [2, 3]);
+    // tblcat、fldcat、dept、Dept の順。
+    assert_eq!(
+        data_files(&db),
+        ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl", "tbl3.tbl"]
+    );
+}
+
+#[test]
+fn a_file_number_used_by_a_rolled_back_table_is_never_given_to_another_table() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[]);
+    let tx = db.begin();
+    tm.create_table("first", &dept(), &tx).unwrap();
+    insert_ints(&tx, &tm, "first", &[1, 2, 3]);
+    tx.rollback().unwrap();
+
+    let tx = db.begin();
+    tm.create_table("second", &dept(), &tx).unwrap();
+    insert_ints(&tx, &tm, "second", &[4]);
+
+    assert_eq!(ints(&tx, &tm, "second"), [4]);
+    // tbl2 は first が使った。
+    assert_eq!(
+        data_files(&db),
+        ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl", "tbl3.tbl"]
+    );
+}
+
+#[test]
+fn file_numbers_continue_after_a_restart() {
+    let mut db = TestDb::new();
+    let tm = db.commit_tables(&[("a", dept())]);
+    let tx = db.begin();
+    insert_ints(&tx, &tm, "a", &[1]);
+    tx.commit().unwrap();
+    db.crash_restart_and_recover();
+
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    tm.create_table("b", &dept(), &tx).unwrap();
+    insert_ints(&tx, &tm, "b", &[2]);
+
+    assert_eq!(ints(&tx, &tm, "a"), [1]);
+    assert_eq!(ints(&tx, &tm, "b"), [2]);
+}
+
+/// カタログの作成を取り消した後も同じ TableMgr を使うと、カタログの行が無いまま表を作れる。
+/// そのときも、カタログ自身のファイルは渡さない。
+#[test]
+fn a_table_never_gets_the_file_of_the_catalog() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    tx.rollback().unwrap();
+
+    let tx = db.begin();
+    tm.create_table("a", &dept(), &tx).unwrap();
+    insert_ints(&tx, &tm, "a", &[1]);
+
+    assert_eq!(data_files(&db), ["tbl0.tbl", "tbl1.tbl", "tbl2.tbl"]);
+}
+
+/// 同時に作ろうとした2つのトランザクションが、同じファイルの番号を取ることは無い。
+#[test]
+fn two_transactions_creating_different_tables_cannot_both_take_the_next_file_number() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[]);
+    let first = db.begin();
+    let second = db.begin();
+    tm.create_table("a", &dept(), &first).unwrap();
+
+    let err = tm.create_table("b", &dept(), &second).unwrap_err();
+
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+}
+
+/// ロールバックは、文字列の長さを0に戻すが、本体のバイトは消さない。
+/// 列の並びが違う表が同じファイルを使うと、そのバイトが使用中の印や値の位置に重なる。
+#[test]
+fn bytes_left_by_a_rolled_back_table_never_become_records_of_a_later_table() {
+    let db = TestDb::new();
+    let tm = db.commit_tables(&[]);
+    let tx = db.begin();
+    let mut first = Schema::new();
+    first.add_string_field("s", 8);
+    tm.create_table("first", &first, &tx).unwrap();
+    let table = tm.get_table_info("first", &tx).unwrap().unwrap();
+    let mut scan = table.open(&tx).unwrap();
+    scan.insert().unwrap();
+    // 8バイトで、整数の 1 と 42 が並んだ形になる。
+    scan.set_string("s", "\0\0\0\u{1}\0\0\0*").unwrap();
+    drop(scan);
+    tx.rollback().unwrap();
+
+    let tx = db.begin();
+    let mut second = Schema::new();
+    second.add_int_field("n");
+    tm.create_table("second", &second, &tx).unwrap();
+    let table = tm.get_table_info("second", &tx).unwrap().unwrap();
+    let mut scan = table.open(&tx).unwrap();
+
+    let mut found = Vec::new();
+    while scan.next().unwrap() {
+        found.push(scan.get_int("n").unwrap());
+    }
+    assert_eq!(found, [] as [i32; 0]);
 }

@@ -3,8 +3,8 @@ use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use crate::metadata::table_mgr::check_name;
-use crate::metadata::{MAX_NAME, StatInfo, StatMgr, TableMgr};
-use crate::record::{Layout, Schema, TableScan};
+use crate::metadata::{MAX_NAME, StatInfo, StatMgr, TableInfo, TableMgr};
+use crate::record::{Layout, Schema};
 use crate::tx::Transaction;
 
 const IDXCAT: &str = "idxcat";
@@ -61,7 +61,7 @@ impl IndexInfo {
 
 /// インデックスの名前と、それが張られた表とフィールドを、カタログの表 `idxcat` に保存する。
 pub struct IndexMgr {
-    layout: Arc<Layout>,
+    icat: TableInfo,
     tbl_mgr: Arc<TableMgr>,
     stat_mgr: Arc<StatMgr>,
 }
@@ -73,19 +73,18 @@ impl IndexMgr {
         stat_mgr: Arc<StatMgr>,
         tx: &Transaction,
     ) -> io::Result<Self> {
-        let layout = match tbl_mgr.get_layout(IDXCAT, tx)? {
-            Some(layout) => layout,
-            None => {
-                let mut schema = Schema::new();
-                schema.add_string_field("indexname", MAX_NAME);
-                schema.add_string_field("tablename", MAX_NAME);
-                schema.add_string_field("fieldname", MAX_NAME);
-                tbl_mgr.create_table(IDXCAT, &schema, tx)?;
-                Layout::new(schema)
-            }
-        };
+        if tbl_mgr.get_table_info(IDXCAT, tx)?.is_none() {
+            let mut schema = Schema::new();
+            schema.add_string_field("indexname", MAX_NAME);
+            schema.add_string_field("tablename", MAX_NAME);
+            schema.add_string_field("fieldname", MAX_NAME);
+            tbl_mgr.create_table(IDXCAT, &schema, tx)?;
+        }
+        let icat = tbl_mgr
+            .get_table_info(IDXCAT, tx)?
+            .expect("idxcat exists once it has been created");
         Ok(Self {
-            layout: Arc::new(layout),
+            icat,
             tbl_mgr,
             stat_mgr,
         })
@@ -100,10 +99,10 @@ impl IndexMgr {
         tx: &Transaction,
     ) -> io::Result<()> {
         check_name(idxname)?;
-        let Some(tbl_layout) = self.tbl_mgr.get_layout(tblname, tx)? else {
+        let Some(table) = self.tbl_mgr.get_table_info(tblname, tx)? else {
             return Err(not_found(format!("table {tblname} does not exist")));
         };
-        if !tbl_layout.schema().has_field(fldname) {
+        if !table.layout().schema().has_field(fldname) {
             return Err(not_found(format!(
                 "table {tblname} has no field named {fldname}"
             )));
@@ -120,7 +119,7 @@ impl IndexMgr {
             }
         }
 
-        let mut icat = TableScan::new(tx, IDXCAT, Arc::clone(&self.layout))?;
+        let mut icat = self.icat.open(tx)?;
         icat.insert()?;
         icat.set_string("indexname", idxname)?;
         icat.set_string("tablename", tblname)?;
@@ -142,15 +141,12 @@ impl IndexMgr {
         if on_table.is_empty() {
             return Ok(result);
         }
-        let Some(tbl_layout) = self.tbl_mgr.get_layout(tblname, tx)? else {
+        let Some(table) = self.tbl_mgr.get_table_info(tblname, tx)? else {
             return Ok(result);
         };
-        let tbl_layout = Arc::new(tbl_layout);
-        let si = self
-            .stat_mgr
-            .get_stat_info(tblname, Arc::clone(&tbl_layout), tx)?;
+        let si = self.stat_mgr.get_stat_info(tblname, &table, tx)?;
         for (idxname, _, fldname) in on_table {
-            let info = IndexInfo::new(idxname, fldname.clone(), tbl_layout.schema(), si);
+            let info = IndexInfo::new(idxname, fldname.clone(), table.layout().schema(), si);
             result.insert(fldname, info);
         }
         Ok(result)
@@ -159,7 +155,7 @@ impl IndexMgr {
     /// `idxcat` の全部の行を、(インデックス, 表, フィールド) の組で返す。
     fn entries(&self, tx: &Transaction) -> io::Result<Vec<(String, String, String)>> {
         let mut entries = Vec::new();
-        let mut icat = TableScan::new(tx, IDXCAT, Arc::clone(&self.layout))?;
+        let mut icat = self.icat.open(tx)?;
         while icat.next()? {
             entries.push((
                 icat.get_string("indexname")?,

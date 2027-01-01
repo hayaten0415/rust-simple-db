@@ -7,7 +7,7 @@ use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
 use rust_simple_db::metadata::MetadataMgr;
-use rust_simple_db::record::{Layout, Schema, TableScan};
+use rust_simple_db::record::{Layout, Schema};
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 
@@ -91,8 +91,8 @@ const VIEW_DEF: &str = "select sname from student where sid = 1";
 const CATALOG_TABLES: usize = 4;
 
 fn rows(mdm: &MetadataMgr, tblname: &str, tx: &Transaction) -> usize {
-    let layout = Arc::new(mdm.get_layout(tblname, tx).unwrap().unwrap());
-    let mut scan = TableScan::new(tx, tblname, layout).unwrap();
+    let table = mdm.get_table_info(tblname, tx).unwrap().unwrap();
+    let mut scan = table.open(tx).unwrap();
     let mut rows = 0;
     while scan.next().unwrap() {
         rows += 1;
@@ -110,15 +110,18 @@ fn every_kind_of_metadata_can_be_stored_and_read_back_through_the_one_manager() 
     mdm.create_view("first", VIEW_DEF, &tx).unwrap();
     mdm.create_index("sididx", "student", "sid", &tx).unwrap();
 
-    let layout = mdm.get_layout("student", &tx).unwrap().unwrap();
-    assert_eq!(layout.slot_size(), Layout::new(student()).slot_size());
+    let table = mdm.get_table_info("student", &tx).unwrap().unwrap();
+    assert_eq!(
+        table.layout().slot_size(),
+        Layout::new(student()).slot_size()
+    );
     assert_eq!(
         mdm.get_view_def("first", &tx).unwrap().as_deref(),
         Some(VIEW_DEF)
     );
     let indexes = mdm.get_index_info("student", &tx).unwrap();
     assert_eq!(indexes["sid"].index_name(), "sididx");
-    let si = mdm.get_stat_info("student", Arc::new(layout), &tx).unwrap();
+    let si = mdm.get_stat_info("student", &table, &tx).unwrap();
     assert_eq!(si.records_output(), 0);
 }
 
@@ -132,7 +135,7 @@ fn a_table_cannot_take_the_name_of_a_view() {
     let err = mdm.create_table("first", &student(), &tx).unwrap_err();
 
     assert_eq!(err.kind(), ErrorKind::AlreadyExists);
-    assert!(mdm.get_layout("first", &tx).unwrap().is_none());
+    assert!(mdm.get_table_info("first", &tx).unwrap().is_none());
     assert_eq!(rows(&mdm, "tblcat", &tx), CATALOG_TABLES);
 }
 
@@ -165,7 +168,7 @@ fn starting_again_keeps_the_metadata_and_creates_no_second_catalog() {
     let tx = db.begin();
     let mdm = MetadataMgr::new(&tx).unwrap();
     assert_eq!(rows(&mdm, "tblcat", &tx), CATALOG_TABLES + 1);
-    assert!(mdm.get_layout("student", &tx).unwrap().is_some());
+    assert!(mdm.get_table_info("student", &tx).unwrap().is_some());
     assert_eq!(
         mdm.get_view_def("first", &tx).unwrap().as_deref(),
         Some(VIEW_DEF)

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
-use crate::metadata::{IndexInfo, IndexMgr, StatInfo, StatMgr, TableMgr, ViewMgr};
-use crate::record::{Layout, Schema};
+use crate::metadata::{IndexInfo, IndexMgr, StatInfo, StatMgr, TableInfo, TableMgr, ViewMgr};
+use crate::record::Schema;
 use crate::tx::Transaction;
 
 /// 4種類のメタデータの窓口。上の層は、これだけを使う。
@@ -37,12 +37,12 @@ impl MetadataMgr {
         self.tbl_mgr.create_table(tblname, schema, tx)
     }
 
-    pub fn get_layout(&self, tblname: &str, tx: &Transaction) -> io::Result<Option<Layout>> {
-        self.tbl_mgr.get_layout(tblname, tx)
+    pub fn get_table_info(&self, tblname: &str, tx: &Transaction) -> io::Result<Option<TableInfo>> {
+        self.tbl_mgr.get_table_info(tblname, tx)
     }
 
     pub fn create_view(&self, viewname: &str, viewdef: &str, tx: &Transaction) -> io::Result<()> {
-        if self.tbl_mgr.get_layout(viewname, tx)?.is_some() {
+        if self.tbl_mgr.get_table_info(viewname, tx)?.is_some() {
             return Err(taken(format!("a table named {viewname} already exists")));
         }
         self.view_mgr.create_view(viewname, viewdef, tx)
@@ -73,10 +73,10 @@ impl MetadataMgr {
     pub fn get_stat_info(
         &self,
         tblname: &str,
-        layout: Arc<Layout>,
+        table: &TableInfo,
         tx: &Transaction,
     ) -> io::Result<StatInfo> {
-        self.stat_mgr.get_stat_info(tblname, layout, tx)
+        self.stat_mgr.get_stat_info(tblname, table, tx)
     }
 }
 
