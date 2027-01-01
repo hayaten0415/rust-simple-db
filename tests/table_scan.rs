@@ -560,3 +560,198 @@ fn insert_and_commit(db: &TestDb, values: impl IntoIterator<Item = i32>) -> io::
     drop(scan);
     tx.commit()
 }
+
+/// `TableScan` と同じ操作を受け付ける、メモリ上の見本。スロットを1本の配列で持つ。
+#[derive(Clone)]
+struct Model {
+    slots: Vec<Option<(i32, String)>>,
+    pos: Pos,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pos {
+    /// この番号のスロットから探し始める。
+    Before(usize),
+    At(usize),
+    After,
+}
+
+impl Model {
+    fn new() -> Self {
+        Self {
+            slots: vec![None; PER_BLOCK],
+            pos: Pos::Before(0),
+        }
+    }
+
+    fn next(&mut self) -> bool {
+        let start = match self.pos {
+            Pos::Before(i) => i,
+            Pos::At(i) => i + 1,
+            Pos::After => return false,
+        };
+        match (start..self.slots.len()).find(|&i| self.slots[i].is_some()) {
+            Some(i) => {
+                self.pos = Pos::At(i);
+                true
+            }
+            None => {
+                self.pos = Pos::After;
+                false
+            }
+        }
+    }
+
+    fn insert(&mut self, rec: (i32, String)) {
+        let start = match self.pos {
+            Pos::Before(i) => i,
+            Pos::At(i) => i + 1,
+            Pos::After => self.slots.len() - PER_BLOCK,
+        };
+        let free = (start..self.slots.len()).find(|&i| self.slots[i].is_none());
+        let i = free.unwrap_or_else(|| {
+            self.slots.extend(vec![None; PER_BLOCK]);
+            self.slots.len() - PER_BLOCK
+        });
+        self.slots[i] = Some(rec);
+        self.pos = Pos::At(i);
+    }
+
+    fn current(&self) -> Option<usize> {
+        match self.pos {
+            Pos::At(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    fn records(&self) -> Vec<(i32, String)> {
+        self.slots.iter().flatten().cloned().collect()
+    }
+
+    fn used(&self) -> Vec<usize> {
+        (0..self.slots.len())
+            .filter(|&i| self.slots[i].is_some())
+            .collect()
+    }
+
+    /// ロールバックはレコードを戻すが、足したブロックは残す。
+    fn rolled_back_to(&self, committed: &Model) -> Model {
+        let mut slots = committed.slots.clone();
+        slots.resize(self.slots.len(), None);
+        Model {
+            slots,
+            pos: Pos::Before(0),
+        }
+    }
+}
+
+fn rid_of(i: usize) -> Rid {
+    Rid::new((i / PER_BLOCK) as i32, i % PER_BLOCK)
+}
+
+/// 種から決まる数列。外部のcrateを足さずに、失敗を同じ種で再現できる。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// 乱数で選んだ操作を、本物と見本の両方に行い、戻り値と位置が毎回一致することを確かめる。
+/// 人が思いつく順番だけを試すテストでは、「終わった走査をもう一度進める」のような
+/// 順番が抜ける。
+#[test]
+fn a_scan_behaves_like_a_simple_in_memory_model_for_any_sequence_of_operations() {
+    for seed in 1..=6 {
+        let mut rng = Rng(seed);
+        let db = TestDb::new();
+        let mut committed = Model::new();
+        let mut history = Vec::new();
+
+        for _ in 0..6 {
+            let tx = db.begin();
+            let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+            let mut model = Model {
+                pos: Pos::Before(0),
+                ..committed.clone()
+            };
+            history.push("begin".to_string());
+
+            for _ in 0..80 {
+                let op = rng.below(10);
+                let at = model.current();
+                let context = |history: &[String]| format!("seed {seed}, operations {history:?}");
+                match (op, at) {
+                    (0..=2, _) => {
+                        history.push("next".to_string());
+                        assert_eq!(scan.next().unwrap(), model.next(), "{}", context(&history));
+                    }
+                    (3..=4, _) => {
+                        let n = rng.below(1000) as i32;
+                        history.push(format!("insert {n}"));
+                        insert_all(&mut scan, [n]).unwrap();
+                        model.insert(rec(n));
+                    }
+                    (5, Some(i)) if model.slots[i].is_some() => {
+                        history.push("delete".to_string());
+                        scan.delete().unwrap();
+                        model.slots[i] = None;
+                    }
+                    (6, Some(i)) if model.slots[i].is_some() => {
+                        let n = rng.below(1000) as i32;
+                        history.push(format!("update {n}"));
+                        scan.set_int("A", n).unwrap();
+                        scan.set_string("B", &rec(n).1).unwrap();
+                        model.slots[i] = Some(rec(n));
+                    }
+                    (7, _) => {
+                        history.push("before_first".to_string());
+                        scan.before_first().unwrap();
+                        model.pos = Pos::Before(0);
+                    }
+                    (8, _) if !model.used().is_empty() => {
+                        let used = model.used();
+                        let i = used[rng.below(used.len())];
+                        history.push(format!("move_to_rid {i}"));
+                        scan.move_to_rid(rid_of(i)).unwrap();
+                        model.pos = Pos::At(i);
+                    }
+                    _ => continue,
+                }
+                if let Some(i) = model.current() {
+                    assert_eq!(scan.rid(), rid_of(i), "{}", context(&history));
+                    if let Some(expected) = &model.slots[i] {
+                        let found = (scan.get_int("A").unwrap(), scan.get_string("B").unwrap());
+                        assert_eq!(&found, expected, "{}", context(&history));
+                    }
+                }
+                assert_eq!(
+                    tx.size(FILE).unwrap() as usize * PER_BLOCK,
+                    model.slots.len(),
+                    "{}",
+                    context(&history)
+                );
+            }
+
+            drop(scan);
+            if rng.below(3) == 0 {
+                history.push("rollback".to_string());
+                tx.rollback().unwrap();
+                committed = model.rolled_back_to(&committed);
+            } else {
+                history.push("commit".to_string());
+                tx.commit().unwrap();
+                committed = model;
+            }
+            assert_eq!(
+                db.records(),
+                committed.records(),
+                "seed {seed}, operations {history:?}"
+            );
+        }
+    }
+}
