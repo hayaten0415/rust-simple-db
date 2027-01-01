@@ -479,3 +479,79 @@ fn two_transactions_that_both_saw_a_name_free_cannot_both_create_it() {
     let layout = tm.get_layout("student", &tx).unwrap().unwrap();
     assert_same_layout(&layout, &Layout::new(dept()));
 }
+
+/// カタログだけがあるときの、`tblcat` と `fldcat` の行の数。
+const EMPTY_CATALOG: (usize, usize) = (2, 7);
+
+#[test]
+fn opening_an_existing_catalog_does_not_create_it_again() {
+    let mut db = TestDb::new();
+    db.commit_tables(&[]);
+
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    assert_eq!(catalog_rows(&tm, &tx), EMPTY_CATALOG);
+    tx.commit().unwrap();
+
+    db.crash_restart_and_recover();
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+    assert_eq!(catalog_rows(&tm, &tx), EMPTY_CATALOG);
+}
+
+/// 取り消された後も、カタログのファイルと空のブロックは残る。
+#[test]
+fn a_catalog_whose_creation_was_rolled_back_is_created_by_the_next_start() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    TableMgr::new(&tx).unwrap();
+    tx.rollback().unwrap();
+    assert!(db.fm.length("tblcat.tbl").unwrap() > 0);
+
+    let tx = db.begin();
+    let tm = TableMgr::new(&tx).unwrap();
+
+    assert_eq!(catalog_rows(&tm, &tx), EMPTY_CATALOG);
+    tm.create_table("student", &student(), &tx).unwrap();
+    let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+    assert_same_layout(&layout, &Layout::new(student()));
+}
+
+/// 最初の起動でカタログを作っている途中の、どの書き込みで落ちても、
+/// 次の起動でカタログがちょうど1組そろう。
+#[test]
+fn a_crash_at_any_point_of_the_first_start_is_repaired_by_the_next_start() {
+    const MAX_WRITES: usize = 100;
+    let mut seen_crash = false;
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_pool_size(2);
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let committed = start(&db).is_ok();
+        db.crash_restart_and_recover();
+
+        let tx = db.begin();
+        let tm = TableMgr::new(&tx).unwrap();
+        assert_eq!(
+            catalog_rows(&tm, &tx),
+            EMPTY_CATALOG,
+            "crash after {writes_before_crash} writes"
+        );
+        tm.create_table("student", &student(), &tx).unwrap();
+        let layout = tm.get_layout("student", &tx).unwrap().unwrap();
+        assert_same_layout(&layout, &Layout::new(student()));
+        tx.commit().unwrap();
+        if committed {
+            assert!(seen_crash, "no crash point was before the commit");
+            return;
+        }
+        seen_crash = true;
+    }
+    panic!("the first start never succeeded");
+}
+
+fn start(db: &TestDb) -> io::Result<()> {
+    let tx = db.try_begin()?;
+    TableMgr::new(&tx)?;
+    tx.commit()
+}
