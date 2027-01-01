@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use super::{BlockId, Page};
@@ -149,6 +149,7 @@ impl FileMgr {
         filename: &str,
     ) -> io::Result<&'a mut File> {
         if !files.contains_key(filename) {
+            check_plain_name(filename)?;
             let f = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -182,5 +183,23 @@ impl FileMgr {
             self.blocksize,
             "page size must equal the block size"
         );
+    }
+}
+
+/// `join` は、渡された名前が `..` や `/` を含んでいても、そのままつなぐ。
+/// 名前を決めるのは上の層だが、ディレクトリの外に出ないことは、ここで守る。
+fn check_plain_name(filename: &str) -> io::Result<()> {
+    let mut components = Path::new(filename).components();
+    let plain = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(name)), None) if name == filename
+    );
+    if plain {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{filename:?} is not a plain file name"),
+        ))
     }
 }

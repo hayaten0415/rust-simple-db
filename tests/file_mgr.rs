@@ -444,3 +444,44 @@ fn reads_still_work_after_writes_start_failing() {
 
     assert_eq!(read_block(&fm, "testfile", 0), page_filled_with(1));
 }
+
+/// ファイルの名前は、上の層が決める。データベースのディレクトリの外や、その中の
+/// サブディレクトリを指す名前が届いたら、どのファイルにも触れずに断る。
+#[test]
+fn a_file_name_that_is_not_a_plain_name_is_rejected_without_touching_any_file() {
+    let db = TestDb::new();
+    let fm = db.open();
+
+    for name in [
+        "../escape",
+        "sub/file",
+        "/tmp/absolute",
+        "..",
+        ".",
+        "",
+        "file/",
+    ] {
+        let blk = BlockId::new(name, 0);
+        let results = [
+            fm.length(name).map(drop),
+            fm.append(name).map(drop),
+            fm.write(&blk, &zero_page()),
+            fm.read(&blk, &mut zero_page()),
+        ];
+        for result in results {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                ErrorKind::InvalidInput,
+                "{name:?}"
+            );
+        }
+    }
+
+    assert_eq!(std::fs::read_dir(&db.path).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(db.path.parent().unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+}
