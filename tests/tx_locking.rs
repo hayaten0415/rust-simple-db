@@ -318,3 +318,87 @@ fn a_block_whose_string_was_read_by_another_transaction_cannot_be_changed() {
     assert_eq!(tx1.get_string(&blk_a(), 200).unwrap(), "");
     assert_eq!(db.log_record_count(), records_before);
 }
+
+const FILE: &str = "testfile";
+
+#[test]
+fn size_is_the_number_of_blocks_and_append_adds_one() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx = db.begin();
+    let size = tx.size(FILE).unwrap();
+
+    let appended = tx.append(FILE).unwrap();
+
+    assert_eq!(appended, BlockId::new(FILE, size));
+    assert_eq!(tx.size(FILE).unwrap(), size + 1);
+}
+
+#[test]
+fn two_transactions_can_read_the_size_of_the_same_file() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin();
+    let mut tx2 = db.begin();
+
+    assert_eq!(tx1.size(FILE).unwrap(), tx2.size(FILE).unwrap());
+}
+
+/// サイズを読んだトランザクションが終わるまで、ファイルは伸びない。
+/// 伸びると、同じトランザクションがもう一度走査したときに、前には無かったレコードが現れる。
+#[test]
+fn a_file_whose_size_was_read_by_another_transaction_cannot_grow() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin();
+    let mut tx2 = db.begin();
+    let size = tx1.size(FILE).unwrap();
+
+    assert!(timed_out(tx2.append(FILE)));
+
+    assert_eq!(tx1.size(FILE).unwrap(), size);
+}
+
+#[test]
+fn the_size_of_a_file_being_appended_to_cannot_be_read_by_another_transaction() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin();
+    let mut tx2 = db.begin();
+    tx1.append(FILE).unwrap();
+
+    assert!(timed_out(tx2.size(FILE)));
+    assert!(timed_out(tx2.append(FILE)));
+}
+
+#[test]
+fn the_end_of_one_file_is_locked_separately_from_other_files_and_from_blocks() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin_pinned();
+    let mut tx2 = db.begin_pinned();
+    tx1.append(FILE).unwrap();
+
+    tx2.append("otherfile").unwrap();
+    tx2.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
+}
+
+#[test]
+fn commit_lets_other_transactions_append_again() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx1 = db.begin();
+    let mut tx2 = db.begin();
+    let first = tx1.append(FILE).unwrap();
+
+    tx1.commit().unwrap();
+
+    let second = tx2.append(FILE).unwrap();
+    assert_eq!(second.number(), first.number() + 1);
+}
+
+#[test]
+fn a_transaction_reports_the_block_size_and_the_free_buffers() {
+    let db = TestDb::with_old_values(SHORT_WAIT);
+    let mut tx = db.begin();
+    assert_eq!(tx.block_size(), BLOCK_SIZE);
+    assert_eq!(tx.available_buffs(), POOL_SIZE);
+
+    tx.pin(&blk_a()).unwrap();
+
+    assert_eq!(tx.available_buffs(), POOL_SIZE - 1);
+}

@@ -11,11 +11,18 @@ use crate::tx::{ConcurrencyMgr, LockTable, LogRecord};
 static NEXT_TX_NUM: AtomicI32 = AtomicI32::new(1);
 
 pub struct Transaction {
+    fm: Arc<FileMgr>,
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
     txnum: i32,
     locks: ConcurrencyMgr,
     pinned: HashMap<BlockId, Pinned>,
+}
+
+/// ファイルの長さを守るロックの対象。実在しないブロック番号を使い、
+/// 「長さを読む」と「ブロックを足す」がブロックのロックと同じ仕組みで排他される。
+fn end_of_file(filename: &str) -> BlockId {
+    BlockId::new(filename, -1)
 }
 
 struct Pinned {
@@ -25,7 +32,7 @@ struct Pinned {
 
 impl Transaction {
     pub fn new(
-        _fm: Arc<FileMgr>,
+        fm: Arc<FileMgr>,
         lm: Arc<LogMgr>,
         bm: Arc<BufferMgr>,
         lock_table: Arc<LockTable>,
@@ -33,6 +40,7 @@ impl Transaction {
         let txnum = NEXT_TX_NUM.fetch_add(1, Ordering::Relaxed);
         lm.append(&LogRecord::Start { txnum }.to_bytes())?;
         Ok(Self {
+            fm,
             lm,
             bm,
             txnum,
@@ -119,6 +127,25 @@ impl Transaction {
         buffer.contents_mut().set_string(offset, val);
         buffer.set_modified(self.txnum, lsn);
         Ok(())
+    }
+
+    pub fn size(&mut self, filename: &str) -> io::Result<i32> {
+        self.locks.s_lock(&end_of_file(filename))?;
+        self.fm.length(filename)
+    }
+
+    /// 追加したブロックは、ロールバックしても残る。
+    pub fn append(&mut self, filename: &str) -> io::Result<BlockId> {
+        self.locks.x_lock(&end_of_file(filename))?;
+        self.fm.append(filename)
+    }
+
+    pub fn block_size(&self) -> usize {
+        self.fm.block_size()
+    }
+
+    pub fn available_buffs(&self) -> usize {
+        self.bm.available()
     }
 
     /// 戻った時点で、このトランザクションの変更はすべてディスク上にある。
