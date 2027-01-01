@@ -46,7 +46,7 @@ impl TestDb {
             bm,
             locks: Arc::new(LockTable::new()),
         };
-        let mut tx = db.begin().unwrap();
+        let tx = db.begin().unwrap();
         for blk in [blk_a(), blk_b()] {
             tx.pin(&blk).unwrap();
             tx.set_int(&blk, OFFSET, OLD, true).unwrap();
@@ -107,7 +107,7 @@ fn blk_b() -> BlockId {
 /// 2つのブロックを何度も書き換えてから `NEW` にしてコミットする。
 /// 書き換えの回数は、ログが複数のブロックにまたがるように決めている。
 fn update_both_blocks_and_commit(db: &TestDb) -> io::Result<()> {
-    let mut tx = db.begin()?;
+    let tx = db.begin()?;
     tx.pin(&blk_a())?;
     tx.pin(&blk_b())?;
     for n in 100..130 {
@@ -126,7 +126,7 @@ fn change_without_committing_and_get_evicted(
 ) -> io::Result<()> {
     let mut tx = db.begin()?;
     change(&mut tx)?;
-    let mut other = db.begin()?;
+    let other = db.begin()?;
     for n in 10..10 + POOL_SIZE as i32 {
         other.pin(&BlockId::new("testfile", n))?;
     }
@@ -208,14 +208,14 @@ fn a_crash_at_any_point_never_leaves_an_uncommitted_string() {
 
 /// リカバリが戻すべき変更(2つのブロックの未コミットの `NEW`)をディスクに残す。
 fn leave_uncommitted_changes_on_disk(db: &TestDb) {
-    let mut tx = db.begin().unwrap();
+    let tx = db.begin().unwrap();
     for blk in [blk_a(), blk_b()] {
         tx.pin(&blk).unwrap();
         tx.set_int(&blk, OFFSET, NEW + 100, true).unwrap();
         tx.set_int(&blk, OFFSET, NEW, true).unwrap();
         tx.unpin(&blk);
     }
-    let mut other = db.begin().unwrap();
+    let other = db.begin().unwrap();
     for n in 10..10 + POOL_SIZE as i32 {
         other.pin(&BlockId::new("testfile", n)).unwrap();
     }
@@ -256,7 +256,7 @@ fn int_and_string_on_disk(db: &TestDb) -> (i32, String) {
 }
 
 fn update_an_int_and_a_string_and_commit(db: &TestDb) -> io::Result<()> {
-    let mut tx = db.begin()?;
+    let tx = db.begin()?;
     tx.pin(&blk_a())?;
     tx.pin(&blk_b())?;
     for n in 100..130 {
@@ -275,7 +275,7 @@ fn a_crash_at_any_point_of_a_commit_leaves_its_int_and_string_changes_or_neither
     let mut seen_none = false;
     for writes_before_crash in 0..MAX_WRITES {
         let mut db = TestDb::with_old_values();
-        let mut tx = db.begin().unwrap();
+        let tx = db.begin().unwrap();
         tx.pin(&blk_b()).unwrap();
         tx.set_string(&blk_b(), STRING_OFFSET, OLD_STRING, true)
             .unwrap();

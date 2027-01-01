@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -15,8 +16,8 @@ pub struct Transaction {
     lm: Arc<LogMgr>,
     bm: Arc<BufferMgr>,
     txnum: i32,
-    locks: ConcurrencyMgr,
-    pinned: HashMap<BlockId, Pinned>,
+    locks: RefCell<ConcurrencyMgr>,
+    pinned: RefCell<HashMap<BlockId, Pinned>>,
 }
 
 /// ファイルの長さを守るロックの対象。実在しないブロック番号を使い、
@@ -44,46 +45,50 @@ impl Transaction {
             lm,
             bm,
             txnum,
-            locks: ConcurrencyMgr::new(lock_table),
-            pinned: HashMap::new(),
+            locks: RefCell::new(ConcurrencyMgr::new(lock_table)),
+            pinned: RefCell::new(HashMap::new()),
         })
     }
 
-    pub fn pin(&mut self, blk: &BlockId) -> io::Result<()> {
+    pub fn pin(&self, blk: &BlockId) -> io::Result<()> {
         let buf = self.bm.pin(blk)?;
         self.pinned
+            .borrow_mut()
             .entry(blk.clone())
             .or_insert(Pinned { buf, pins: 0 })
             .pins += 1;
         Ok(())
     }
 
-    pub fn unpin(&mut self, blk: &BlockId) {
-        let Some(pinned) = self.pinned.get_mut(blk) else {
+    pub fn unpin(&self, blk: &BlockId) {
+        let mut all_pinned = self.pinned.borrow_mut();
+        let Some(pinned) = all_pinned.get_mut(blk) else {
             panic!("{blk} is not pinned by this transaction");
         };
         self.bm.unpin(&pinned.buf);
         pinned.pins -= 1;
         if pinned.pins == 0 {
-            self.pinned.remove(blk);
+            all_pinned.remove(blk);
         }
     }
 
-    pub fn get_int(&mut self, blk: &BlockId, offset: usize) -> io::Result<i32> {
-        self.locks.s_lock(blk)?;
-        let buffer = self.buffer(blk).lock().unwrap();
+    pub fn get_int(&self, blk: &BlockId, offset: usize) -> io::Result<i32> {
+        self.locks.borrow_mut().s_lock(blk)?;
+        let buf = self.buffer(blk);
+        let buffer = buf.lock().unwrap();
         Ok(buffer.contents().get_int(offset))
     }
 
     pub fn set_int(
-        &mut self,
+        &self,
         blk: &BlockId,
         offset: usize,
         val: i32,
         ok_to_log: bool,
     ) -> io::Result<()> {
-        self.locks.x_lock(blk)?;
-        let mut buffer = self.buffer(blk).lock().unwrap();
+        self.locks.borrow_mut().x_lock(blk)?;
+        let buf = self.buffer(blk);
+        let mut buffer = buf.lock().unwrap();
         let mut lsn = -1;
         if ok_to_log {
             let rec = LogRecord::SetInt {
@@ -99,21 +104,23 @@ impl Transaction {
         Ok(())
     }
 
-    pub fn get_string(&mut self, blk: &BlockId, offset: usize) -> io::Result<String> {
-        self.locks.s_lock(blk)?;
-        let buffer = self.buffer(blk).lock().unwrap();
+    pub fn get_string(&self, blk: &BlockId, offset: usize) -> io::Result<String> {
+        self.locks.borrow_mut().s_lock(blk)?;
+        let buf = self.buffer(blk);
+        let buffer = buf.lock().unwrap();
         Ok(buffer.contents().get_string(offset))
     }
 
     pub fn set_string(
-        &mut self,
+        &self,
         blk: &BlockId,
         offset: usize,
         val: &str,
         ok_to_log: bool,
     ) -> io::Result<()> {
-        self.locks.x_lock(blk)?;
-        let mut buffer = self.buffer(blk).lock().unwrap();
+        self.locks.borrow_mut().x_lock(blk)?;
+        let buf = self.buffer(blk);
+        let mut buffer = buf.lock().unwrap();
         let mut lsn = -1;
         if ok_to_log {
             let rec = LogRecord::SetString {
@@ -129,14 +136,14 @@ impl Transaction {
         Ok(())
     }
 
-    pub fn size(&mut self, filename: &str) -> io::Result<i32> {
-        self.locks.s_lock(&end_of_file(filename))?;
+    pub fn size(&self, filename: &str) -> io::Result<i32> {
+        self.locks.borrow_mut().s_lock(&end_of_file(filename))?;
         self.fm.length(filename)
     }
 
     /// 追加したブロックは、ロールバックしても残る。
-    pub fn append(&mut self, filename: &str) -> io::Result<BlockId> {
-        self.locks.x_lock(&end_of_file(filename))?;
+    pub fn append(&self, filename: &str) -> io::Result<BlockId> {
+        self.locks.borrow_mut().x_lock(&end_of_file(filename))?;
         self.fm.append(filename)
     }
 
@@ -149,7 +156,7 @@ impl Transaction {
     }
 
     /// 戻った時点で、このトランザクションの変更はすべてディスク上にある。
-    pub fn commit(mut self) -> io::Result<()> {
+    pub fn commit(self) -> io::Result<()> {
         // コミット済みの変更を必ずディスクに置くことで、リカバリでやり直す必要をなくす。
         // コミットレコードはその後に書く。
         self.bm.flush_all(self.txnum)?;
@@ -157,26 +164,26 @@ impl Transaction {
             .lm
             .append(&LogRecord::Commit { txnum: self.txnum }.to_bytes())?;
         self.lm.flush(lsn)?;
-        self.locks.release();
+        self.locks.borrow_mut().release();
         self.unpin_all();
         Ok(())
     }
 
     /// 戻った時点で、このトランザクションの変更はすべて元に戻り、その結果はディスク上にある。
-    pub fn rollback(mut self) -> io::Result<()> {
+    pub fn rollback(self) -> io::Result<()> {
         self.undo_own_updates()?;
         self.bm.flush_all(self.txnum)?;
         let lsn = self
             .lm
             .append(&LogRecord::Rollback { txnum: self.txnum }.to_bytes())?;
         self.lm.flush(lsn)?;
-        self.locks.release();
+        self.locks.borrow_mut().release();
         self.unpin_all();
         Ok(())
     }
 
     /// 同じ場所を何度も書き換えていても、新しい順に戻すので、最後に残るのは最初の値になる。
-    fn undo_own_updates(&mut self) -> io::Result<()> {
+    fn undo_own_updates(&self) -> io::Result<()> {
         for bytes in self.lm.iterator()? {
             let rec = LogRecord::from_bytes(&bytes?)?;
             match rec {
@@ -194,19 +201,19 @@ impl Transaction {
 
     /// 起動時に、ほかのトランザクションが始まる前に呼ぶ。終わっていないトランザクションの
     /// 変更をすべて元に戻し、次回のリカバリがここより古いログを読まずに済む印を書く。
-    pub fn recover(mut self) -> io::Result<()> {
+    pub fn recover(self) -> io::Result<()> {
         self.undo_unfinished_transactions()?;
         self.bm.flush_all(self.txnum)?;
         let lsn = self.lm.append(&LogRecord::Checkpoint.to_bytes())?;
         self.lm.flush(lsn)?;
-        self.locks.release();
+        self.locks.borrow_mut().release();
         self.unpin_all();
         Ok(())
     }
 
     /// 新しい順に読むので、更新レコードを見た時点で、そのトランザクションが終わったかどうかは
     /// 既に分かっている。
-    fn undo_unfinished_transactions(&mut self) -> io::Result<()> {
+    fn undo_unfinished_transactions(&self) -> io::Result<()> {
         let mut finished = HashSet::new();
         for bytes in self.lm.iterator()? {
             let rec = LogRecord::from_bytes(&bytes?)?;
@@ -227,7 +234,7 @@ impl Transaction {
     }
 
     /// 更新レコードが覚えている古い値を書き戻す。更新レコード以外では何もしない。
-    fn undo(&mut self, rec: &LogRecord) -> io::Result<()> {
+    fn undo(&self, rec: &LogRecord) -> io::Result<()> {
         // 元に戻す操作をログに書くと、それをさらに元に戻すことになる。
         const NO_LOG: bool = false;
         match rec {
@@ -256,15 +263,15 @@ impl Transaction {
         Ok(())
     }
 
-    fn buffer(&self, blk: &BlockId) -> &Mutex<Buffer> {
-        match self.pinned.get(blk) {
-            Some(pinned) => &pinned.buf,
+    fn buffer(&self, blk: &BlockId) -> Arc<Mutex<Buffer>> {
+        match self.pinned.borrow().get(blk) {
+            Some(pinned) => Arc::clone(&pinned.buf),
             None => panic!("{blk} is not pinned by this transaction"),
         }
     }
 
-    fn unpin_all(&mut self) {
-        for (_, pinned) in self.pinned.drain() {
+    fn unpin_all(&self) {
+        for (_, pinned) in self.pinned.borrow_mut().drain() {
             for _ in 0..pinned.pins {
                 self.bm.unpin(&pinned.buf);
             }

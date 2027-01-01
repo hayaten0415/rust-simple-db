@@ -44,7 +44,7 @@ impl TestDb {
             bm,
             locks: Arc::new(LockTable::with_max_wait(max_lock_wait)),
         };
-        let mut tx = db.begin();
+        let tx = db.begin();
         for blk in [blk_a(), blk_b()] {
             tx.pin(&blk).unwrap();
             tx.set_int(&blk, OFFSET, OLD, true).unwrap();
@@ -65,7 +65,7 @@ impl TestDb {
 
     /// `blk_a` と `blk_b` を固定済みのトランザクション。
     fn begin_pinned(&self) -> Transaction {
-        let mut tx = self.begin();
+        let tx = self.begin();
         tx.pin(&blk_a()).unwrap();
         tx.pin(&blk_b()).unwrap();
         tx
@@ -99,8 +99,8 @@ fn timed_out<T>(result: io::Result<T>) -> bool {
 #[test]
 fn two_transactions_can_read_the_same_block() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
 
     assert_eq!(tx1.get_int(&blk_a(), OFFSET).unwrap(), OLD);
     assert_eq!(tx2.get_int(&blk_a(), OFFSET).unwrap(), OLD);
@@ -109,8 +109,8 @@ fn two_transactions_can_read_the_same_block() {
 #[test]
 fn an_uncommitted_change_cannot_be_read_by_another_transaction() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
 
     assert!(timed_out(tx2.get_int(&blk_a(), OFFSET)));
@@ -119,8 +119,8 @@ fn an_uncommitted_change_cannot_be_read_by_another_transaction() {
 #[test]
 fn a_block_read_by_another_transaction_cannot_be_changed() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.get_int(&blk_a(), OFFSET).unwrap();
 
     assert!(timed_out(tx2.set_int(&blk_a(), OFFSET, NEW, true)));
@@ -129,8 +129,8 @@ fn a_block_read_by_another_transaction_cannot_be_changed() {
 #[test]
 fn a_change_that_could_not_get_its_lock_changes_nothing_and_logs_nothing() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.get_int(&blk_a(), OFFSET).unwrap();
     let records_before = db.log_record_count();
 
@@ -143,7 +143,7 @@ fn a_change_that_could_not_get_its_lock_changes_nothing_and_logs_nothing() {
 #[test]
 fn a_transaction_can_change_a_block_it_has_read() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx = db.begin_pinned();
+    let tx = db.begin_pinned();
     tx.get_int(&blk_a(), OFFSET).unwrap();
 
     tx.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
@@ -154,8 +154,8 @@ fn a_transaction_can_change_a_block_it_has_read() {
 #[test]
 fn a_block_read_by_two_transactions_can_be_changed_by_neither() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.get_int(&blk_a(), OFFSET).unwrap();
     tx2.get_int(&blk_a(), OFFSET).unwrap();
 
@@ -166,8 +166,8 @@ fn a_block_read_by_two_transactions_can_be_changed_by_neither() {
 #[test]
 fn commit_releases_the_locks() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
     tx1.get_int(&blk_b(), OFFSET).unwrap();
 
@@ -180,8 +180,8 @@ fn commit_releases_the_locks() {
 #[test]
 fn rollback_releases_the_locks() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
     tx1.get_int(&blk_b(), OFFSET).unwrap();
 
@@ -194,7 +194,7 @@ fn rollback_releases_the_locks() {
 #[test]
 fn recovery_releases_the_locks() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut unfinished = db.begin_pinned();
+    let unfinished = db.begin_pinned();
     unfinished.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
     // 起動し直した後と同じく、ロックの表だけを空にする。
     let db = TestDb {
@@ -204,20 +204,22 @@ fn recovery_releases_the_locks() {
 
     db.begin().recover().unwrap();
 
-    let mut tx = db.begin_pinned();
+    let tx = db.begin_pinned();
     assert_eq!(tx.get_int(&blk_a(), OFFSET).unwrap(), OLD);
 }
 
 /// 待っていた読み手が見る値を返す。`finish` は、書き手のトランザクションを終わらせる。
 fn value_seen_by_a_reader_waiting_for(finish: impl FnOnce(Transaction) -> io::Result<()>) -> i32 {
     let db = TestDb::with_old_values(LONG_WAIT);
-    let mut writer = db.begin_pinned();
-    let mut reader = db.begin_pinned();
+    let writer = db.begin_pinned();
+    let reader = db.begin_pinned();
     writer.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
     let read = AtomicBool::new(false);
+    let read = &read;
 
     thread::scope(|s| {
-        let waiting = s.spawn(|| {
+        // 1つのトランザクションを2つのスレッドから同時には使えないので、読み手ごと渡す。
+        let waiting = s.spawn(move || {
             let value = reader.get_int(&blk_a(), OFFSET);
             read.store(true, Ordering::SeqCst);
             value
@@ -248,8 +250,8 @@ fn a_deadlock_ends_when_one_transaction_times_out_and_rolls_back() {
     const TX1_VALUE: i32 = 10;
     const TX2_VALUE: i32 = 20;
     let db = TestDb::with_old_values(WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.set_int(&blk_a(), OFFSET, TX1_VALUE, true).unwrap();
     tx2.set_int(&blk_b(), OFFSET, TX2_VALUE, true).unwrap();
 
@@ -277,8 +279,8 @@ fn a_commit_that_failed_at_any_point_has_not_released_its_locks() {
     const MAX_WRITES: usize = 50;
     for writes_before_failure in 0..MAX_WRITES {
         let db = TestDb::with_old_values(SHORT_WAIT);
-        let mut writer = db.begin_pinned();
-        let mut reader = db.begin_pinned();
+        let writer = db.begin_pinned();
+        let reader = db.begin_pinned();
         writer.set_int(&blk_a(), OFFSET, NEW, true).unwrap();
         db.fm.fail_after_writes(writes_before_failure);
 
@@ -298,8 +300,8 @@ fn a_commit_that_failed_at_any_point_has_not_released_its_locks() {
 #[test]
 fn an_uncommitted_string_cannot_be_read_by_another_transaction() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.set_string(&blk_a(), 200, "uncommitted", true).unwrap();
 
     assert!(timed_out(tx2.get_string(&blk_a(), 200)));
@@ -308,8 +310,8 @@ fn an_uncommitted_string_cannot_be_read_by_another_transaction() {
 #[test]
 fn a_block_whose_string_was_read_by_another_transaction_cannot_be_changed() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.get_string(&blk_a(), 200).unwrap();
     let records_before = db.log_record_count();
 
@@ -324,7 +326,7 @@ const FILE: &str = "testfile";
 #[test]
 fn size_is_the_number_of_blocks_and_append_adds_one() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx = db.begin();
+    let tx = db.begin();
     let size = tx.size(FILE).unwrap();
 
     let appended = tx.append(FILE).unwrap();
@@ -336,8 +338,8 @@ fn size_is_the_number_of_blocks_and_append_adds_one() {
 #[test]
 fn two_transactions_can_read_the_size_of_the_same_file() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin();
-    let mut tx2 = db.begin();
+    let tx1 = db.begin();
+    let tx2 = db.begin();
 
     assert_eq!(tx1.size(FILE).unwrap(), tx2.size(FILE).unwrap());
 }
@@ -347,8 +349,8 @@ fn two_transactions_can_read_the_size_of_the_same_file() {
 #[test]
 fn a_file_whose_size_was_read_by_another_transaction_cannot_grow() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin();
-    let mut tx2 = db.begin();
+    let tx1 = db.begin();
+    let tx2 = db.begin();
     let size = tx1.size(FILE).unwrap();
 
     assert!(timed_out(tx2.append(FILE)));
@@ -359,8 +361,8 @@ fn a_file_whose_size_was_read_by_another_transaction_cannot_grow() {
 #[test]
 fn the_size_of_a_file_being_appended_to_cannot_be_read_by_another_transaction() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin();
-    let mut tx2 = db.begin();
+    let tx1 = db.begin();
+    let tx2 = db.begin();
     tx1.append(FILE).unwrap();
 
     assert!(timed_out(tx2.size(FILE)));
@@ -370,8 +372,8 @@ fn the_size_of_a_file_being_appended_to_cannot_be_read_by_another_transaction() 
 #[test]
 fn the_end_of_one_file_is_locked_separately_from_other_files_and_from_blocks() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin_pinned();
-    let mut tx2 = db.begin_pinned();
+    let tx1 = db.begin_pinned();
+    let tx2 = db.begin_pinned();
     tx1.append(FILE).unwrap();
 
     tx2.append("otherfile").unwrap();
@@ -381,8 +383,8 @@ fn the_end_of_one_file_is_locked_separately_from_other_files_and_from_blocks() {
 #[test]
 fn commit_lets_other_transactions_append_again() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx1 = db.begin();
-    let mut tx2 = db.begin();
+    let tx1 = db.begin();
+    let tx2 = db.begin();
     let first = tx1.append(FILE).unwrap();
 
     tx1.commit().unwrap();
@@ -394,7 +396,7 @@ fn commit_lets_other_transactions_append_again() {
 #[test]
 fn a_transaction_reports_the_block_size_and_the_free_buffers() {
     let db = TestDb::with_old_values(SHORT_WAIT);
-    let mut tx = db.begin();
+    let tx = db.begin();
     assert_eq!(tx.block_size(), BLOCK_SIZE);
     assert_eq!(tx.available_buffs(), POOL_SIZE);
 

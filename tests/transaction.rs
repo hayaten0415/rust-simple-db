@@ -55,7 +55,7 @@ impl TestDb {
 
     /// プールを別のブロックで埋めて、固定されていないバッファをすべてディスクへ書き出させる。
     fn evict_unpinned_buffers(&self) {
-        let mut tx = self.begin();
+        let tx = self.begin();
         for n in 10..10 + POOL_SIZE as i32 {
             tx.pin(&BlockId::new("testfile", n)).unwrap();
         }
@@ -110,12 +110,12 @@ fn other_blk() -> BlockId {
 #[test]
 fn a_committed_value_is_seen_by_a_later_transaction() {
     let db = TestDb::new();
-    let mut tx1 = db.begin();
+    let tx1 = db.begin();
     tx1.pin(&blk()).unwrap();
     tx1.set_int(&blk(), 80, 123, true).unwrap();
     tx1.commit().unwrap();
 
-    let mut tx2 = db.begin();
+    let tx2 = db.begin();
     tx2.pin(&blk()).unwrap();
 
     assert_eq!(tx2.get_int(&blk(), 80).unwrap(), 123);
@@ -124,7 +124,7 @@ fn a_committed_value_is_seen_by_a_later_transaction() {
 #[test]
 fn a_committed_value_is_on_disk() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 123, true).unwrap();
 
@@ -136,7 +136,7 @@ fn a_committed_value_is_on_disk() {
 #[test]
 fn commit_puts_the_start_update_and_commit_records_on_disk_in_order() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 123, true).unwrap();
 
@@ -161,14 +161,14 @@ fn commit_puts_the_start_update_and_commit_records_on_disk_in_order() {
 }
 
 fn commit_value(db: &TestDb, offset: usize, val: i32) {
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), offset, val, true).unwrap();
     tx.commit().unwrap();
 }
 
 fn committed_value(db: &TestDb, offset: usize) -> i32 {
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     let val = tx.get_int(&blk(), offset).unwrap();
     tx.commit().unwrap();
@@ -179,7 +179,7 @@ fn committed_value(db: &TestDb, offset: usize) -> i32 {
 fn rollback_restores_the_value_from_before_the_transaction() {
     let db = TestDb::new();
     commit_value(&db, 80, 1);
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
     tx.set_int(&blk(), 80, 3, true).unwrap();
@@ -192,8 +192,8 @@ fn rollback_restores_the_value_from_before_the_transaction() {
 #[test]
 fn rollback_leaves_the_changes_of_other_transactions() {
     let db = TestDb::new();
-    let mut tx1 = db.begin();
-    let mut tx2 = db.begin();
+    let tx1 = db.begin();
+    let tx2 = db.begin();
     tx1.pin(&blk()).unwrap();
     tx2.pin(&other_blk()).unwrap();
     tx1.set_int(&blk(), 80, 111, true).unwrap();
@@ -210,7 +210,7 @@ fn rollback_leaves_the_changes_of_other_transactions() {
 fn rollback_puts_the_restored_value_and_a_rollback_record_on_disk() {
     let db = TestDb::new();
     commit_value(&db, 80, 1);
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
 
@@ -226,7 +226,7 @@ fn rollback_puts_the_restored_value_and_a_rollback_record_on_disk() {
 #[test]
 fn a_change_made_without_logging_writes_no_update_record() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 123, false).unwrap();
 
@@ -245,7 +245,7 @@ fn a_change_made_without_logging_writes_no_update_record() {
 #[test]
 fn commit_releases_every_buffer_the_transaction_pinned() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.pin(&blk()).unwrap();
     tx.pin(&BlockId::new("testfile", 2)).unwrap();
@@ -258,7 +258,7 @@ fn commit_releases_every_buffer_the_transaction_pinned() {
 #[test]
 fn rollback_releases_every_buffer_the_transaction_pinned() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
 
@@ -270,7 +270,7 @@ fn rollback_releases_every_buffer_the_transaction_pinned() {
 #[test]
 fn rollback_undoes_changes_made_before_another_transaction_started() {
     let db = TestDb::new();
-    let mut tx1 = db.begin();
+    let tx1 = db.begin();
     tx1.pin(&blk()).unwrap();
     tx1.set_int(&blk(), 80, 111, true).unwrap();
     let tx2 = db.begin();
@@ -284,7 +284,7 @@ fn rollback_undoes_changes_made_before_another_transaction_started() {
 #[test]
 fn rollback_writes_no_update_record_for_what_it_undoes() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
     tx.set_string(&blk(), 200, "changed", true).unwrap();
@@ -311,11 +311,11 @@ fn rollback_writes_no_update_record_for_what_it_undoes() {
 fn rollback_restores_a_value_that_had_already_reached_disk() {
     let db = TestDb::new();
     commit_value(&db, 80, 1);
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
     tx.unpin(&blk());
-    let mut other = db.begin();
+    let other = db.begin();
     for n in 10..10 + POOL_SIZE as i32 {
         other.pin(&BlockId::new("testfile", n)).unwrap();
     }
@@ -329,7 +329,7 @@ fn rollback_restores_a_value_that_had_already_reached_disk() {
 
 /// 未コミットの変更をディスクに届かせたまま、終わらせずに放置する。
 fn leave_unfinished_change_on_disk(db: &TestDb, offset: usize, val: i32) {
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), offset, val, true).unwrap();
     tx.unpin(&blk());
@@ -366,7 +366,7 @@ fn recovery_keeps_the_changes_of_a_committed_transaction() {
 fn recovery_does_not_undo_a_rolled_back_transaction_again() {
     let mut db = TestDb::new();
     commit_value(&db, 80, 1);
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
     tx.rollback().unwrap();
@@ -382,7 +382,7 @@ fn recovery_does_not_undo_a_rolled_back_transaction_again() {
 fn recovery_undoes_an_unfinished_transaction_that_started_before_a_committed_one() {
     let mut db = TestDb::new();
     leave_unfinished_change_on_disk(&db, 80, 2);
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&other_blk()).unwrap();
     tx.set_int(&other_blk(), 80, 5, true).unwrap();
     tx.commit().unwrap();
@@ -403,7 +403,7 @@ fn recovery_does_not_read_past_the_checkpoint_of_the_previous_recovery() {
     leave_unfinished_change_on_disk(&db, 80, 2);
     db.crash_and_restart();
     db.recover();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 9, false).unwrap();
     tx.commit().unwrap();
@@ -437,7 +437,7 @@ fn recovery_ends_the_log_on_disk_with_a_checkpoint_record() {
 }
 
 fn commit_string(db: &TestDb, offset: usize, val: &str) {
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_string(&blk(), offset, val, true).unwrap();
     tx.commit().unwrap();
@@ -448,7 +448,7 @@ fn a_committed_string_is_seen_by_a_later_transaction() {
     let db = TestDb::new();
     commit_string(&db, 200, "committed");
 
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
 
     assert_eq!(tx.get_string(&blk(), 200).unwrap(), "committed");
@@ -479,7 +479,7 @@ fn a_string_change_logs_the_old_string() {
 #[test]
 fn a_string_changed_without_logging_writes_no_update_record() {
     let db = TestDb::new();
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_string(&blk(), 200, "unlogged", false).unwrap();
 
@@ -501,7 +501,7 @@ fn a_string_changed_without_logging_writes_no_update_record() {
 fn rollback_restores_the_string_from_before_the_transaction() {
     let db = TestDb::new();
     commit_string(&db, 200, "original");
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_string(&blk(), 200, "x", true).unwrap();
     tx.set_string(&blk(), 200, "much longer than the original", true)
@@ -517,7 +517,7 @@ fn rollback_restores_both_ints_and_strings() {
     let db = TestDb::new();
     commit_value(&db, 80, 1);
     commit_string(&db, 200, "original");
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_int(&blk(), 80, 2, true).unwrap();
     tx.set_string(&blk(), 200, "changed", true).unwrap();
@@ -532,7 +532,7 @@ fn rollback_restores_both_ints_and_strings() {
 fn recovery_undoes_the_string_changes_of_a_transaction_that_never_finished() {
     let mut db = TestDb::new();
     commit_string(&db, 200, "original");
-    let mut tx = db.begin();
+    let tx = db.begin();
     tx.pin(&blk()).unwrap();
     tx.set_string(&blk(), 200, "x", true).unwrap();
     tx.set_string(&blk(), 200, "never committed", true).unwrap();
