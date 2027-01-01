@@ -1,0 +1,501 @@
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rust_simple_db::buffer::BufferMgr;
+use rust_simple_db::file::FileMgr;
+use rust_simple_db::log::LogMgr;
+use rust_simple_db::record::{Layout, Rid, Schema, TableScan};
+use rust_simple_db::tx::{LockTable, Transaction};
+use tempfile::TempDir;
+
+const BLOCK_SIZE: usize = 400;
+const TABLE: &str = "T";
+const FILE: &str = "T.tbl";
+/// 印4 + 整数4 + 文字列(4 + 9) = 21バイト。1ブロックに19個入る。
+const PER_BLOCK: usize = 19;
+const SHORT_WAIT: Duration = Duration::from_millis(50);
+
+struct TestDb {
+    _dir: TempDir,
+    path: PathBuf,
+    pool_size: usize,
+    fm: Arc<FileMgr>,
+    lm: Arc<LogMgr>,
+    bm: Arc<BufferMgr>,
+    locks: Arc<LockTable>,
+}
+
+impl TestDb {
+    fn new() -> Self {
+        Self::with_pool_size(8)
+    }
+
+    /// バッファやロックが足りないときは、待たずにすぐ失敗する。
+    fn with_pool_size(pool_size: usize) -> Self {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("db");
+        let (fm, lm, bm) = open(&path, pool_size);
+        Self {
+            _dir: dir,
+            path,
+            pool_size,
+            fm,
+            lm,
+            bm,
+            locks: Arc::new(LockTable::with_max_wait(SHORT_WAIT)),
+        }
+    }
+
+    fn begin(&self) -> Transaction {
+        self.try_begin().unwrap()
+    }
+
+    fn try_begin(&self) -> io::Result<Transaction> {
+        Transaction::new(
+            Arc::clone(&self.fm),
+            Arc::clone(&self.lm),
+            Arc::clone(&self.bm),
+            Arc::clone(&self.locks),
+        )
+    }
+
+    /// メモリ上のログとバッファを捨て、ディスクだけを引き継いで起動し直し、リカバリする。
+    fn crash_restart_and_recover(&mut self) {
+        (self.fm, self.lm, self.bm) = open(&self.path, self.pool_size);
+        self.locks = Arc::new(LockTable::with_max_wait(SHORT_WAIT));
+        self.begin().recover().unwrap();
+    }
+
+    /// コミット済みのレコードを、走査の順に全部読む。
+    fn records(&self) -> Vec<(i32, String)> {
+        let tx = self.begin();
+        let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+        let found = remaining(&mut scan);
+        drop(scan);
+        tx.commit().unwrap();
+        found
+    }
+
+    fn commit_records(&self, values: impl IntoIterator<Item = i32>) {
+        let tx = self.begin();
+        let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+        insert_all(&mut scan, values).unwrap();
+        drop(scan);
+        tx.commit().unwrap();
+    }
+}
+
+fn open(path: &PathBuf, pool_size: usize) -> (Arc<FileMgr>, Arc<LogMgr>, Arc<BufferMgr>) {
+    let fm = Arc::new(FileMgr::new(path, BLOCK_SIZE).unwrap());
+    let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
+    let bm = Arc::new(BufferMgr::with_max_wait(
+        Arc::clone(&fm),
+        Arc::clone(&lm),
+        pool_size,
+        SHORT_WAIT,
+    ));
+    (fm, lm, bm)
+}
+
+/// 整数 `A` と、最大9バイトの文字列 `B`。
+fn layout() -> Arc<Layout> {
+    let mut sch = Schema::new();
+    sch.add_int_field("A");
+    sch.add_string_field("B", 9);
+    Arc::new(Layout::new(sch))
+}
+
+fn rec(n: i32) -> (i32, String) {
+    (n, format!("rec{n}"))
+}
+
+fn recs(values: impl IntoIterator<Item = i32>) -> Vec<(i32, String)> {
+    values.into_iter().map(rec).collect()
+}
+
+fn insert_all(scan: &mut TableScan, values: impl IntoIterator<Item = i32>) -> io::Result<()> {
+    for n in values {
+        scan.insert()?;
+        scan.set_int("A", n)?;
+        scan.set_string("B", &rec(n).1)?;
+    }
+    Ok(())
+}
+
+/// 今の位置より後ろのレコードを、最後まで読む。
+fn remaining(scan: &mut TableScan) -> Vec<(i32, String)> {
+    let mut found = Vec::new();
+    while scan.next().unwrap() {
+        found.push((scan.get_int("A").unwrap(), scan.get_string("B").unwrap()));
+    }
+    found
+}
+
+fn delete_where(scan: &mut TableScan, doomed: impl Fn(i32) -> bool) {
+    scan.before_first().unwrap();
+    while scan.next().unwrap() {
+        if doomed(scan.get_int("A").unwrap()) {
+            scan.delete().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_new_table_has_one_block_and_no_records() {
+    let db = TestDb::new();
+    let tx = db.begin();
+
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+
+    assert!(!scan.next().unwrap());
+    assert_eq!(tx.size(FILE).unwrap(), 1);
+}
+
+#[test]
+fn records_are_inserted_across_as_many_blocks_as_they_need() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+
+    insert_all(&mut scan, 0..50).unwrap();
+
+    assert_eq!(tx.size(FILE).unwrap(), 3);
+    scan.before_first().unwrap();
+    assert_eq!(remaining(&mut scan), recs(0..50));
+}
+
+#[test]
+fn opening_an_existing_table_starts_before_its_first_record() {
+    let db = TestDb::new();
+    db.commit_records(0..50);
+
+    assert_eq!(db.records(), recs(0..50));
+}
+
+#[test]
+fn a_deleted_record_is_not_returned_by_a_scan() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+
+    delete_where(&mut scan, |a| a % 2 == 0);
+
+    scan.before_first().unwrap();
+    assert_eq!(remaining(&mut scan), recs((0..50).filter(|a| a % 2 == 1)));
+}
+
+/// 4ブロックのうち、先頭と、間の2ブロックを空にする。
+#[test]
+fn a_scan_continues_past_blocks_that_hold_no_records() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    let per_block = PER_BLOCK as i32;
+    insert_all(&mut scan, 0..4 * per_block).unwrap();
+    assert_eq!(tx.size(FILE).unwrap(), 4);
+
+    delete_where(&mut scan, |a| a < 3 * per_block && a != per_block - 1);
+
+    scan.before_first().unwrap();
+    let mut expected = vec![per_block - 1];
+    expected.extend(3 * per_block..4 * per_block);
+    assert_eq!(remaining(&mut scan), recs(expected));
+}
+
+#[test]
+fn a_scan_of_a_table_whose_blocks_are_all_empty_finds_nothing() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+
+    delete_where(&mut scan, |_| true);
+
+    scan.before_first().unwrap();
+    assert!(!scan.next().unwrap());
+    assert!(!scan.next().unwrap());
+}
+
+#[test]
+fn inserting_from_the_start_reuses_the_slots_of_deleted_records() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+    delete_where(&mut scan, |a| a == 3 || a == 30);
+
+    scan.before_first().unwrap();
+    insert_all(&mut scan, [100, 101]).unwrap();
+
+    assert_eq!(tx.size(FILE).unwrap(), 3);
+    scan.before_first().unwrap();
+    let mut expected: Vec<i32> = (0..50).collect();
+    expected[3] = 100;
+    expected[30] = 101;
+    assert_eq!(remaining(&mut scan), recs(expected));
+}
+
+#[test]
+fn a_block_is_added_only_when_every_block_is_full() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    let per_block = PER_BLOCK as i32;
+
+    insert_all(&mut scan, 0..2 * per_block).unwrap();
+    assert_eq!(tx.size(FILE).unwrap(), 2);
+    insert_all(&mut scan, [999]).unwrap();
+
+    assert_eq!(tx.size(FILE).unwrap(), 3);
+}
+
+#[test]
+fn the_current_record_can_be_updated_in_place() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+
+    scan.before_first().unwrap();
+    while scan.next().unwrap() {
+        let a = scan.get_int("A").unwrap();
+        if a >= 40 {
+            scan.set_int("A", -a).unwrap();
+            scan.set_string("B", "changed").unwrap();
+        }
+    }
+
+    scan.before_first().unwrap();
+    let mut expected = recs(0..40);
+    expected.extend((40..50).map(|a| (-a, "changed".to_string())));
+    assert_eq!(remaining(&mut scan), expected);
+}
+
+#[test]
+fn every_record_has_its_own_rid_and_can_be_revisited_by_it() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+    scan.before_first().unwrap();
+    let mut rids = Vec::new();
+    while scan.next().unwrap() {
+        rids.push((scan.rid(), scan.get_int("A").unwrap()));
+    }
+    assert_eq!(rids[0].0, Rid::new(0, 0));
+    assert_eq!(rids[PER_BLOCK].0, Rid::new(1, 0));
+    assert_eq!(rids[49].0, Rid::new(2, 49 - 2 * PER_BLOCK));
+
+    for (rid, a) in rids.iter().rev() {
+        scan.move_to_rid(*rid).unwrap();
+        assert_eq!(scan.get_int("A").unwrap(), *a);
+        assert_eq!(scan.rid(), *rid);
+    }
+}
+
+#[test]
+fn a_scan_moved_to_a_rid_continues_from_there() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 0..50).unwrap();
+
+    scan.move_to_rid(Rid::new(1, PER_BLOCK - 1)).unwrap();
+
+    assert_eq!(remaining(&mut scan), recs(2 * PER_BLOCK as i32..50));
+}
+
+#[test]
+fn a_scan_knows_the_fields_of_its_table() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+
+    assert!(scan.has_field("A"));
+    assert!(!scan.has_field("C"));
+}
+
+#[test]
+#[should_panic(expected = "no current record")]
+fn reading_before_the_first_record_panics() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+
+    let _ = scan.get_int("A");
+}
+
+/// 1レコードがブロックに入らない表では、空きスロットが永久に見つからず、
+/// 挿入のたびにファイルが伸び続ける。
+#[test]
+fn a_table_whose_records_do_not_fit_in_a_block_is_refused_before_it_is_created() {
+    let mut sch = Schema::new();
+    sch.add_string_field("big", BLOCK_SIZE);
+    let db = TestDb::new();
+    let tx = db.begin();
+
+    let err = TableScan::new(&tx, TABLE, Arc::new(Layout::new(sch)))
+        .err()
+        .unwrap();
+
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    assert_eq!(tx.size(FILE).unwrap(), 0);
+}
+
+#[test]
+fn rollback_undoes_the_inserts_deletes_and_updates_of_a_scan() {
+    let db = TestDb::new();
+    db.commit_records(0..5);
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    insert_all(&mut scan, 100..150).unwrap();
+    delete_where(&mut scan, |a| a == 2 || a == 120);
+    scan.before_first().unwrap();
+    scan.next().unwrap();
+    scan.set_int("A", -1).unwrap();
+    scan.set_string("B", "changed").unwrap();
+    scan.before_first().unwrap();
+    insert_all(&mut scan, [777]).unwrap();
+    drop(scan);
+
+    tx.rollback().unwrap();
+
+    assert_eq!(db.records(), recs(0..5));
+}
+
+#[test]
+fn a_scan_keeps_exactly_one_block_pinned_wherever_it_moves() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let free = tx.available_buffs();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    assert_eq!(tx.available_buffs(), free - 1);
+
+    insert_all(&mut scan, 0..50).unwrap();
+    assert_eq!(tx.available_buffs(), free - 1);
+    scan.before_first().unwrap();
+    assert_eq!(tx.available_buffs(), free - 1);
+    remaining(&mut scan);
+    assert_eq!(tx.available_buffs(), free - 1);
+    scan.move_to_rid(Rid::new(1, 0)).unwrap();
+    assert_eq!(tx.available_buffs(), free - 1);
+    scan.move_to_rid(Rid::new(1, 5)).unwrap();
+    assert_eq!(tx.available_buffs(), free - 1);
+
+    drop(scan);
+    assert_eq!(tx.available_buffs(), free);
+}
+
+/// 次のブロックをピンする前に、今のブロックのピンを外していなければ、バッファが足りない。
+#[test]
+fn a_scan_moves_between_blocks_with_a_single_buffer() {
+    let db = TestDb::with_pool_size(1);
+    let tx = db.begin();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+
+    insert_all(&mut scan, 0..50).unwrap();
+    scan.before_first().unwrap();
+
+    assert_eq!(remaining(&mut scan), recs(0..50));
+}
+
+#[test]
+fn two_scans_of_one_transaction_can_be_open_at_once() {
+    let db = TestDb::new();
+    db.commit_records(0..3);
+    let tx = db.begin();
+    let mut outer = TableScan::new(&tx, TABLE, layout()).unwrap();
+    let mut inner = TableScan::new(&tx, TABLE, layout()).unwrap();
+    let mut pairs = 0;
+
+    while outer.next().unwrap() {
+        inner.before_first().unwrap();
+        pairs += remaining(&mut inner).len();
+    }
+
+    assert_eq!(pairs, 9);
+}
+
+/// ブロックを足す書き込みが失敗した後、走査はどのブロックもピンしていない。
+#[test]
+fn a_scan_whose_move_to_a_new_block_failed_holds_no_pin_and_can_be_rolled_back() {
+    let db = TestDb::new();
+    db.commit_records(0..PER_BLOCK as i32);
+    let tx = db.begin();
+    let free = tx.available_buffs();
+    let mut scan = TableScan::new(&tx, TABLE, layout()).unwrap();
+    db.fm.fail_after_writes(0);
+
+    assert!(insert_all(&mut scan, [100]).is_err());
+
+    assert_eq!(tx.available_buffs(), free);
+    drop(scan);
+    assert_eq!(tx.available_buffs(), free);
+    db.fm.fail_after_writes(usize::MAX);
+    tx.rollback().unwrap();
+    assert_eq!(db.records(), recs(0..PER_BLOCK as i32));
+}
+
+/// 表を最後まで読んだトランザクションがいる間は、ほかのトランザクションがその表に
+/// レコードを足せない。足せると、読み直したときに前には無かったレコードが現れる。
+#[test]
+fn a_table_scanned_to_its_end_cannot_grow_until_the_reader_finishes() {
+    let db = TestDb::new();
+    db.commit_records(0..PER_BLOCK as i32);
+    let reader = db.begin();
+    let mut reading = TableScan::new(&reader, TABLE, layout()).unwrap();
+    assert_eq!(remaining(&mut reading).len(), PER_BLOCK);
+    let writer = db.begin();
+    let mut writing = TableScan::new(&writer, TABLE, layout()).unwrap();
+
+    let err = insert_all(&mut writing, [100]).unwrap_err();
+
+    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    drop(writing);
+    writer.rollback().unwrap();
+    reading.before_first().unwrap();
+    assert_eq!(remaining(&mut reading), recs(0..PER_BLOCK as i32));
+}
+
+/// 複数ブロックにわたる挿入をコミットする途中の、どの書き込みで落ちても、
+/// リカバリ後のレコードは挿入前のままか、全部入っているかのどちらかになる。
+#[test]
+fn a_crash_at_any_point_leaves_all_of_a_committed_insert_or_none_of_it() {
+    const MAX_WRITES: usize = 200;
+    let mut seen_none = false;
+    for writes_before_crash in 0..MAX_WRITES {
+        let mut db = TestDb::with_pool_size(2);
+        db.commit_records(0..5);
+        db.fm.fail_after_writes(writes_before_crash);
+
+        let committed = insert_and_commit(&db, 100..150).is_ok();
+        db.crash_restart_and_recover();
+
+        let found = db.records();
+        if committed {
+            let mut expected = recs(0..5);
+            expected.extend(recs(100..150));
+            assert_eq!(found, expected, "commit returned, then lost records");
+            assert!(seen_none, "no crash point was before the commit");
+            return;
+        }
+        assert_eq!(
+            found,
+            recs(0..5),
+            "crash after {writes_before_crash} writes left part of an insert"
+        );
+        seen_none = true;
+    }
+    panic!("the insert never succeeded");
+}
+
+fn insert_and_commit(db: &TestDb, values: impl IntoIterator<Item = i32>) -> io::Result<()> {
+    let tx = db.try_begin()?;
+    let mut scan = TableScan::new(&tx, TABLE, layout())?;
+    insert_all(&mut scan, values)?;
+    drop(scan);
+    tx.commit()
+}
