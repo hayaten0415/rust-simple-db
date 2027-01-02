@@ -6,6 +6,7 @@ use crate::record::Rid;
 /// 問い合わせの結果を、レコードの並びとして読む。表も、演算の結果も、同じやり方で読める。
 ///
 /// 値を読むメソッドは、`next` が `true` を返した後にだけ呼べる。
+/// 渡せるフィールド名は、`has_field` が `true` を返すものだけ。どちらも、破るとpanicする。
 pub trait Scan {
     fn before_first(&mut self) -> io::Result<()>;
     fn next(&mut self) -> io::Result<bool>;

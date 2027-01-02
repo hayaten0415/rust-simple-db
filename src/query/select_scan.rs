@@ -4,6 +4,31 @@ use crate::query::{Constant, Predicate, Scan, UpdateScan};
 use crate::record::Rid;
 
 /// 下のスキャンのレコードのうち、述語を満たすものだけを見せる。
+///
+/// 下のスキャンが更新できるときは、`SelectScan` 越しに更新できる。
+///
+/// ```
+/// use rust_simple_db::query::{Predicate, SelectScan, UpdateScan};
+/// use rust_simple_db::record::TableScan;
+///
+/// fn rename(table: TableScan<'_>) -> std::io::Result<()> {
+///     let mut selected = SelectScan::new(table, Predicate::default());
+///     selected.set_string("sname", "x")
+/// }
+/// ```
+///
+/// 更新できないスキャンの上では、更新するメソッドが無い。
+///
+/// ```compile_fail,E0599
+/// use rust_simple_db::query::{Predicate, ProjectScan, SelectScan, UpdateScan};
+/// use rust_simple_db::record::TableScan;
+///
+/// fn rename(table: TableScan<'_>) -> std::io::Result<()> {
+///     let projected = ProjectScan::new(table, vec!["sname".to_string()]);
+///     let mut selected = SelectScan::new(projected, Predicate::default());
+///     selected.set_string("sname", "x")
+/// }
+/// ```
 pub struct SelectScan<S> {
     scan: S,
     pred: Predicate,
