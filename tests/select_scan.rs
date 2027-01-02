@@ -221,3 +221,57 @@ fn a_record_inserted_through_a_select_scan_is_stored_in_the_table() {
     );
     assert_eq!(rows(&mut joes, &["sid"]), [[int(1)], [int(3)], [int(5)]]);
 }
+
+#[test]
+fn a_tree_whose_shape_is_chosen_at_run_time_is_read_like_any_other_scan() {
+    for (filtered, expected) in [(true, 2), (false, 4)] {
+        let db = TestDb::new();
+        let tx = db.begin();
+        let table = students(&tx);
+        let tree: Box<dyn Scan + '_> = if filtered {
+            Box::new(SelectScan::new(table, equals("sname", string("joe"))))
+        } else {
+            Box::new(table)
+        };
+        let mut top = SelectScan::new(tree, Predicate::default());
+
+        assert_eq!(rows(&mut top, &["sid"]).len(), expected);
+        top.before_first().unwrap();
+        assert!(top.next().unwrap());
+        assert_eq!(top.get_int("sid").unwrap(), 1);
+        assert_eq!(top.get_string("sname").unwrap(), "joe");
+        assert!(top.has_field("sid"));
+        assert!(!top.has_field("major"));
+    }
+}
+
+#[test]
+fn a_boxed_updatable_scan_under_a_select_scan_is_still_updatable() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let boxed: Box<dyn UpdateScan + '_> = Box::new(students(&tx));
+    let mut maxes = SelectScan::new(boxed, equals("sname", string("max")));
+
+    maxes.before_first().unwrap();
+    assert!(maxes.next().unwrap());
+    let rid = maxes.rid();
+    maxes.set_int("sid", 40).unwrap();
+    maxes.set_string("sname", "maxine").unwrap();
+    maxes.insert().unwrap();
+    maxes.set_val("sid", &int(5)).unwrap();
+    maxes.set_val("sname", &string("max")).unwrap();
+    maxes.move_to_rid(rid).unwrap();
+    assert_eq!(maxes.get_int("sid").unwrap(), 40);
+    assert_eq!(maxes.get_string("sname").unwrap(), "maxine");
+    maxes.delete().unwrap();
+
+    assert_eq!(
+        stored(&tx),
+        [
+            [int(1), string("joe")],
+            [int(2), string("amy")],
+            [int(3), string("joe")],
+            [int(5), string("max")],
+        ]
+    );
+}

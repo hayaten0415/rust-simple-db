@@ -28,3 +28,60 @@ pub trait UpdateScan: Scan {
     fn rid(&self) -> Rid;
     fn move_to_rid(&mut self, rid: Rid) -> io::Result<()>;
 }
+
+/// 箱に入れたスキャンも、スキャンとして使える。型が実行時に決まる木を組むのに使う。
+impl<S: Scan + ?Sized> Scan for Box<S> {
+    fn before_first(&mut self) -> io::Result<()> {
+        (**self).before_first()
+    }
+
+    fn next(&mut self) -> io::Result<bool> {
+        (**self).next()
+    }
+
+    fn get_int(&self, fldname: &str) -> io::Result<i32> {
+        (**self).get_int(fldname)
+    }
+
+    fn get_string(&self, fldname: &str) -> io::Result<String> {
+        (**self).get_string(fldname)
+    }
+
+    fn get_val(&self, fldname: &str) -> io::Result<Constant> {
+        (**self).get_val(fldname)
+    }
+
+    fn has_field(&self, fldname: &str) -> bool {
+        (**self).has_field(fldname)
+    }
+}
+
+impl<S: UpdateScan + ?Sized> UpdateScan for Box<S> {
+    fn set_int(&mut self, fldname: &str, val: i32) -> io::Result<()> {
+        (**self).set_int(fldname, val)
+    }
+
+    fn set_string(&mut self, fldname: &str, val: &str) -> io::Result<()> {
+        (**self).set_string(fldname, val)
+    }
+
+    fn set_val(&mut self, fldname: &str, val: &Constant) -> io::Result<()> {
+        (**self).set_val(fldname, val)
+    }
+
+    fn insert(&mut self) -> io::Result<()> {
+        (**self).insert()
+    }
+
+    fn delete(&mut self) -> io::Result<()> {
+        (**self).delete()
+    }
+
+    fn rid(&self) -> Rid {
+        (**self).rid()
+    }
+
+    fn move_to_rid(&mut self, rid: Rid) -> io::Result<()> {
+        (**self).move_to_rid(rid)
+    }
+}
