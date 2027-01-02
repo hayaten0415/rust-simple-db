@@ -136,3 +136,88 @@ fn a_select_scan_that_nothing_satisfies_is_empty() {
 
     assert!(rows(&mut nobody, &["sid"]).is_empty());
 }
+
+/// 表を開き直して、保存されている中身を読む。
+fn stored(tx: &Transaction) -> Vec<Vec<Constant>> {
+    let mut table = TableScan::new(tx, "student", student_layout()).unwrap();
+    rows(&mut table, &["sid", "sname"])
+}
+
+#[test]
+fn a_value_set_through_a_select_scan_changes_only_the_selected_records() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    joes.before_first().unwrap();
+    while joes.next().unwrap() {
+        let sid = joes.get_int("sid").unwrap();
+        joes.set_int("sid", sid + 10).unwrap();
+        joes.set_string("sname", "joseph").unwrap();
+    }
+
+    assert_eq!(
+        stored(&tx),
+        [
+            [int(11), string("joseph")],
+            [int(2), string("amy")],
+            [int(13), string("joseph")],
+            [int(4), string("max")],
+        ]
+    );
+}
+
+#[test]
+fn a_delete_through_a_select_scan_removes_only_the_selected_records() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    joes.before_first().unwrap();
+    while joes.next().unwrap() {
+        joes.delete().unwrap();
+    }
+
+    assert_eq!(
+        stored(&tx),
+        [[int(2), string("amy")], [int(4), string("max")]]
+    );
+}
+
+#[test]
+fn a_select_scan_returns_to_a_record_by_its_rid() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+    joes.before_first().unwrap();
+    assert!(joes.next().unwrap());
+    let first = joes.rid();
+    assert!(joes.next().unwrap());
+
+    joes.move_to_rid(first).unwrap();
+
+    assert_eq!(joes.get_int("sid").unwrap(), 1);
+    assert!(joes.next().unwrap());
+    assert_eq!(joes.get_int("sid").unwrap(), 3);
+}
+
+#[test]
+fn a_record_inserted_through_a_select_scan_is_stored_in_the_table() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    insert(&mut joes, 5, "joe");
+
+    assert_eq!(
+        stored(&tx),
+        [
+            [int(1), string("joe")],
+            [int(2), string("amy")],
+            [int(3), string("joe")],
+            [int(4), string("max")],
+            [int(5), string("joe")],
+        ]
+    );
+    assert_eq!(rows(&mut joes, &["sid"]), [[int(1)], [int(3)], [int(5)]]);
+}

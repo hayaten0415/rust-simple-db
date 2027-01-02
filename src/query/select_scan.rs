@@ -1,6 +1,7 @@
 use std::io;
 
-use crate::query::{Constant, Predicate, Scan};
+use crate::query::{Constant, Predicate, Scan, UpdateScan};
+use crate::record::Rid;
 
 /// 下のスキャンのレコードのうち、述語を満たすものだけを見せる。
 pub struct SelectScan<S> {
@@ -42,5 +43,38 @@ impl<S: Scan> Scan for SelectScan<S> {
 
     fn has_field(&self, fldname: &str) -> bool {
         self.scan.has_field(fldname)
+    }
+}
+
+/// 下のスキャンが更新できるときだけ、更新できる。更新は、下のレコードにそのまま届く。
+///
+/// `insert` したレコードが述語を満たすかは調べない。
+impl<S: UpdateScan> UpdateScan for SelectScan<S> {
+    fn set_int(&mut self, fldname: &str, val: i32) -> io::Result<()> {
+        self.scan.set_int(fldname, val)
+    }
+
+    fn set_string(&mut self, fldname: &str, val: &str) -> io::Result<()> {
+        self.scan.set_string(fldname, val)
+    }
+
+    fn set_val(&mut self, fldname: &str, val: &Constant) -> io::Result<()> {
+        self.scan.set_val(fldname, val)
+    }
+
+    fn insert(&mut self) -> io::Result<()> {
+        self.scan.insert()
+    }
+
+    fn delete(&mut self) -> io::Result<()> {
+        self.scan.delete()
+    }
+
+    fn rid(&self) -> Rid {
+        self.scan.rid()
+    }
+
+    fn move_to_rid(&mut self, rid: Rid) -> io::Result<()> {
+        self.scan.move_to_rid(rid)
     }
 }
