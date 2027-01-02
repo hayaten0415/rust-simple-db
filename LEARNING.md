@@ -7,7 +7,8 @@
 - Chapter 5(Transaction Management)は実装・検証済み。
 - Chapter 6(Record Management)は実装・検証済み。
 - Chapter 7(Metadata Management)は実装・検証済み。
-- 次はChapter 8(Query Processing)のStep 1。
+- Chapter 8(Query Processing)は実装・検証済み。
+- 次はChapter 9(Parsing)のStep 1。
 
 ## 未検証
 
@@ -33,8 +34,11 @@
 - 失敗しうる操作の前に、メモリ上の状態を変えない。`LogMgr` は、新しいブロックを書く前にページを空に戻していた。書き込みが失敗すると、次の書き出しが前のブロックのレコードを上書きし、ロールバックは成功を返したまま、変更を戻し損ねた。
 - 失敗の位置を数字で決め打ちしたテストは、書き込みの順序が変わると、黙って別の場合を試すようになる。位置を全部試す形にする。
 - PostgreSQLは、データのファイルの同期が失敗すると、続行せずに止まり、ログから復旧する(`data_sync_retry` の既定)。OSが書きかけのページを捨てると、同期のやり直しが、データが無いのに成功を返すため。
+- 同じ名前のメソッドを、型自身とトレイトの両方に持たない。`Type::method(self)` と書いても、型自身の側が消えればトレイトの側を呼び、自分自身を呼び続ける。コンパイラは警告しか出さない。
+- 壊してもテストが通るときは、テストの前提を疑う。`ProductScan` では、右の表が最後のレコードに止まったままで、右が尽きて見えていた。`ProjectScan` では、検査を外しても、下の表が別の理由でpanicしていた。
+- 読んだ回数を数えるだけのスキャンをテストで挟むと、結果が同じで手間だけが違う実装を区別できる。
 
-## Chapter 8 以降に持ち越す知見
+## Chapter 9 以降に持ち越す知見
 
 - `Transaction` の操作が `TimedOut` を返したら、呼ぶ側が `rollback` する。捨てるだけではロックが残る。
 - `append` はロールバックで取り消されない。足したブロックは空のまま残る。
@@ -51,6 +55,11 @@
 - `SimpleDB` の起動の手順(復旧、`MetadataMgr::new`、コミット)は、まだ無い。Chapter 10でプランナーと一緒に作る。
 - 統計の数え直しが時間切れで失敗すると、無関係な表の統計を聞いただけの呼び出しが失敗する。Chapter 10でプランナーから呼ぶときに、困るかを見て決める。
 - `IndexInfo` の `open` と `blocks_accessed` は、Chapter 12で作る。
+- 型が実行時に決まる木は `Box<dyn Scan>` で組む。更新や削除の文のための木は、`Box<dyn UpdateScan>` で別に組む。
+- `Term` と `Predicate` に、プランナー用のメソッド(`appliesTo`、`reductionFactor`、`equatesWithConstant`、`equatesWithField`)と `conjoinWith` が無い。Chapter 9、10、15で足す。
+- `ProductScan` は、両側に同じ名前のフィールドがあると左を読む。Chapter 10のプランナーで、あいまいな名前を断る。
+- スキャンが `Err` を返したら、捨ててロールバックする。Chapter 10で文を実行する所が、この約束を守る。
+- product の右側は、左の1件ごとに最初から読み直される。右に重い木を置くと、その分だけ繰り返される。
 - `Varchar(n)` の n はバイト数。Chapter 9でSQLの `varchar(n)` を読むときに、文字数との違いをどうするか決める。
 
 ## 実装していない改良案

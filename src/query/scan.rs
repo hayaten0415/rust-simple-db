@@ -7,6 +7,9 @@ use crate::record::Rid;
 ///
 /// 値を読むメソッドは、`next` が `true` を返した後にだけ呼べる。
 /// 渡せるフィールド名は、`has_field` が `true` を返すものだけ。どちらも、破るとpanicする。
+///
+/// メソッドが `Err` を返したスキャンは、捨てる。位置が途中まで進んでいることがあり、
+/// 続けて読むとレコードを飛ばしうる。
 pub trait Scan {
     fn before_first(&mut self) -> io::Result<()>;
     fn next(&mut self) -> io::Result<bool>;

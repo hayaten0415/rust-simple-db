@@ -7,8 +7,8 @@
 | Ch5 | Transaction(recovery、concurrency) | 済 |
 | Ch6 | Record | 済 |
 | Ch7 | Metadata | 済 |
-| Ch8 | Query processing | 次 |
-| Ch9 | Parsing | |
+| Ch8 | Query processing | 済 |
+| Ch9 | Parsing | 次 |
 | Ch10 | Planning | |
 | Ch11 | Client interface(簡略化可) | |
 | Ch12 | Indexing | |
