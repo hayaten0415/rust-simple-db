@@ -1,0 +1,138 @@
+use std::sync::Arc;
+
+use rust_simple_db::buffer::BufferMgr;
+use rust_simple_db::file::FileMgr;
+use rust_simple_db::log::LogMgr;
+use rust_simple_db::query::{Constant, Expression, Predicate, Scan, SelectScan, Term, UpdateScan};
+use rust_simple_db::record::{Layout, Schema, TableScan};
+use rust_simple_db::tx::{LockTable, Transaction};
+use tempfile::TempDir;
+
+struct TestDb {
+    _dir: TempDir,
+    fm: Arc<FileMgr>,
+    lm: Arc<LogMgr>,
+    bm: Arc<BufferMgr>,
+    locks: Arc<LockTable>,
+}
+
+impl TestDb {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let fm = Arc::new(FileMgr::new(dir.path().join("db"), 400).unwrap());
+        let lm = Arc::new(LogMgr::new(Arc::clone(&fm), "simpledb.log").unwrap());
+        let bm = Arc::new(BufferMgr::new(Arc::clone(&fm), Arc::clone(&lm), 8));
+        Self {
+            _dir: dir,
+            fm,
+            lm,
+            bm,
+            locks: Arc::new(LockTable::new()),
+        }
+    }
+
+    fn begin(&self) -> Transaction {
+        Transaction::new(
+            Arc::clone(&self.fm),
+            Arc::clone(&self.lm),
+            Arc::clone(&self.bm),
+            Arc::clone(&self.locks),
+        )
+        .unwrap()
+    }
+}
+
+fn student_layout() -> Arc<Layout> {
+    let mut schema = Schema::new();
+    schema.add_int_field("sid");
+    schema.add_string_field("sname", 10);
+    Arc::new(Layout::new(schema))
+}
+
+fn int(n: i32) -> Constant {
+    Constant::Int(n)
+}
+
+fn string(s: &str) -> Constant {
+    Constant::Str(s.to_string())
+}
+
+/// どのスキャンにも使える。相手が表なのか、演算の結果なのかを知らない。
+fn rows(scan: &mut impl Scan, fields: &[&str]) -> Vec<Vec<Constant>> {
+    let mut found = Vec::new();
+    scan.before_first().unwrap();
+    while scan.next().unwrap() {
+        found.push(fields.iter().map(|f| scan.get_val(f).unwrap()).collect());
+    }
+    found
+}
+
+fn insert(scan: &mut impl UpdateScan, sid: i32, sname: &str) {
+    scan.insert().unwrap();
+    scan.set_val("sid", &int(sid)).unwrap();
+    scan.set_val("sname", &string(sname)).unwrap();
+}
+
+fn equals(fldname: &str, val: Constant) -> Predicate {
+    Predicate::new(vec![Term::new(
+        Expression::Field(fldname.to_string()),
+        Expression::Constant(val),
+    )])
+}
+
+fn students<'a>(tx: &'a Transaction) -> TableScan<'a> {
+    let mut table = TableScan::new(tx, "student", student_layout()).unwrap();
+    for (sid, sname) in [(1, "joe"), (2, "amy"), (3, "joe"), (4, "max")] {
+        insert(&mut table, sid, sname);
+    }
+    table
+}
+
+#[test]
+fn a_select_scan_gives_only_the_records_that_satisfy_its_predicate() {
+    let db = TestDb::new();
+    let tx = db.begin();
+
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    assert_eq!(rows(&mut joes, &["sid"]), [[int(1)], [int(3)]]);
+    assert!(joes.has_field("sname"));
+    assert!(!joes.has_field("major"));
+}
+
+#[test]
+fn a_select_scan_moved_before_first_gives_the_same_records_again() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let mut joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    let first = rows(&mut joes, &["sid"]);
+    let second = rows(&mut joes, &["sid"]);
+
+    assert_eq!(first, [[int(1)], [int(3)]]);
+    assert_eq!(second, first);
+}
+
+#[test]
+fn a_select_scan_over_a_select_scan_applies_both_predicates() {
+    let db = TestDb::new();
+    let tx = db.begin();
+    let joes = SelectScan::new(students(&tx), equals("sname", string("joe")));
+
+    let mut third_joe = SelectScan::new(joes, equals("sid", int(3)));
+
+    assert_eq!(
+        rows(&mut third_joe, &["sid", "sname"]),
+        [[int(3), string("joe")]]
+    );
+}
+
+#[test]
+fn a_select_scan_that_nothing_satisfies_is_empty() {
+    let db = TestDb::new();
+    let tx = db.begin();
+
+    let mut nobody = SelectScan::new(students(&tx), equals("sname", string("bob")));
+
+    assert!(rows(&mut nobody, &["sid"]).is_empty());
+}
