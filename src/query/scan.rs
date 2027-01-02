@@ -1,0 +1,29 @@
+use std::io;
+
+use crate::query::Constant;
+use crate::record::Rid;
+
+/// 問い合わせの結果を、レコードの並びとして読む。表も、演算の結果も、同じやり方で読める。
+///
+/// 値を読むメソッドは、`next` が `true` を返した後にだけ呼べる。
+pub trait Scan {
+    fn before_first(&mut self) -> io::Result<()>;
+    fn next(&mut self) -> io::Result<bool>;
+    fn get_int(&self, fldname: &str) -> io::Result<i32>;
+    fn get_string(&self, fldname: &str) -> io::Result<String>;
+    fn get_val(&self, fldname: &str) -> io::Result<Constant>;
+    fn has_field(&self, fldname: &str) -> bool;
+}
+
+/// 今のレコードが、表に保存された1つのレコードに対応しているスキャン。
+/// 更新は、そのレコードへの更新になる。
+pub trait UpdateScan: Scan {
+    fn set_int(&mut self, fldname: &str, val: i32) -> io::Result<()>;
+    fn set_string(&mut self, fldname: &str, val: &str) -> io::Result<()>;
+    /// フィールドの型と違う値は、何も書かずに `InvalidInput` で断る。
+    fn set_val(&mut self, fldname: &str, val: &Constant) -> io::Result<()>;
+    fn insert(&mut self) -> io::Result<()>;
+    fn delete(&mut self) -> io::Result<()>;
+    fn rid(&self) -> Rid;
+    fn move_to_rid(&mut self, rid: Rid) -> io::Result<()>;
+}

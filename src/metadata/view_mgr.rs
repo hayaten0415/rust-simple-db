@@ -2,6 +2,7 @@ use std::io::{self, ErrorKind};
 
 use crate::metadata::table_mgr::{StoredTable, VIEWCAT_FILE, check_name, invalid};
 use crate::metadata::{MAX_NAME, TableMgr};
+use crate::query::{Scan, UpdateScan};
 use crate::record::Schema;
 use crate::tx::Transaction;
 

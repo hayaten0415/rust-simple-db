@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::metadata::table_mgr::{IDXCAT_FILE, StoredTable, check_name};
 use crate::metadata::{MAX_NAME, StatInfo, StatMgr, TableMgr};
+use crate::query::{Scan, UpdateScan};
 use crate::record::{Layout, Schema};
 use crate::tx::Transaction;
 

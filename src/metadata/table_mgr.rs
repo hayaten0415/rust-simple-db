@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
+use crate::query::{Scan, UpdateScan};
 use crate::record::{FieldType, Layout, Schema, TableScan};
 use crate::tx::Transaction;
 

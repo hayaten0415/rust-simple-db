@@ -7,6 +7,7 @@ use rust_simple_db::buffer::BufferMgr;
 use rust_simple_db::file::FileMgr;
 use rust_simple_db::log::LogMgr;
 use rust_simple_db::metadata::{MAX_NAME, MAX_VIEWDEF, TableMgr, ViewMgr};
+use rust_simple_db::query::{Scan, UpdateScan};
 use rust_simple_db::tx::{LockTable, Transaction};
 use tempfile::TempDir;
 

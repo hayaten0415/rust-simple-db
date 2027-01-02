@@ -3,6 +3,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::metadata::{TableInfo, TableMgr};
+use crate::query::Scan;
 use crate::tx::Transaction;
 
 /// この回数を超えた呼び出しで、全部の表を数え直す。
